@@ -424,3 +424,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 19: 修复回溯键盘推进旧持仓快照
+<!-- trellis-session: v=2 fp=db25542502e7717c -->
+
+**Date**: 2026-11-30
+**Task**: 修复回溯键盘推进旧持仓快照
+**Branch**: `master`
+
+### Summary
+
+修复 ArrowRight 监听未跟踪完整 paperTrading 导致止损丢失和手动平仓后持仓复活；新增两条 App 键盘回归并更新 hook 规范。相关 134 测试、类型检查、构建通过；全量 790 测试通过，仅有既有 level-alert fixture 缺失。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d74d9c1` | fix(replay): 修复键盘推进覆盖最新持仓状态 |
+
+### Status
+
+[OK] **Completed**
