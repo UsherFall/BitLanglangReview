@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端画线层边界与验证入口"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "新增 chart brush helper 与测试的目录约定"}
+{"file": ".trellis/tasks/archive/2026-11/11-24-freehand-brush/research/freehand-integration.md", "reason": "现有画线 hook、SVG 交互、跨周期与 pointer 契约"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "画笔 ref/state 和 pointer 事件边界"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "时间秒/毫秒及共享类型约束"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "画线兼容、测试和真实浏览器风险"}
+{"file": ".trellis/tasks/11-30-freehand-brush-jitter/research/open-source-freehand-comparison.md", "reason": "KLineCharts 连续坐标与 Excalidraw/perfect-freehand 平滑依据"}

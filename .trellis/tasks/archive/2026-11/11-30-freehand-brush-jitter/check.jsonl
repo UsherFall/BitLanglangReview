@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端质量验证入口"}
+{"file": ".trellis/tasks/archive/2026-11/11-24-freehand-brush/research/freehand-integration.md", "reason": "核对画线共享层、既有 pointer 交互和跨周期不变量"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对画线回归、全量测试和浏览器验证"}
+{"file": ".trellis/tasks/11-30-freehand-brush-jitter/research/open-source-freehand-comparison.md", "reason": "核对修复是否区分坐标失真和笔迹平滑"}
