@@ -446,3 +446,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 20: 修复自由画笔抖动与轻度平滑
+<!-- trellis-session: v=2 fp=d7b16b026fabab86 -->
+
+**Date**: 2026-11-30
+**Task**: 修复自由画笔抖动与轻度平滑
+**Branch**: `master`
+
+### Summary
+
+定位 lightweight-charts 坐标取整导致同根 Candlestick 内轨迹塌陷，参考 KLineCharts/Excalidraw 完成连续时间插值、perfect-freehand 中心线轻度平滑、统一 SVG path 和整笔连续拖动；补齐回归与真实 Chromium 验证，798 项可运行测试通过，同步 domain/frontend spec 并归档任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5c89914` | fix(drawing): 修复自由画笔抖动并轻度平滑 |
+
+### Status
+
+[OK] **Completed**
