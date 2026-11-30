@@ -6,7 +6,9 @@ import type { ReviewTimeframe } from './trade';
  * `'segment'` is no longer creatable — it stays in the union because drawings
  * saved before the swap still exist and must keep rendering.
  * `'brush'` is one continuous freehand stroke: its ordered points keep the
- * pointer's raw seconds/prices instead of being floored to a candlestick.
+ * pointer's continuous (possibly fractional) seconds/prices instead of being
+ * floored to a candlestick. Screen smoothing is display-only and never replaces
+ * the persisted raw trajectory.
  */
 export type ChartDrawingKind = 'horizontal' | 'segment' | 'ray' | 'brush';
 

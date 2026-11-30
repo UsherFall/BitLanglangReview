@@ -21,7 +21,9 @@ vi.mock('lightweight-charts', () => ({
     subscribeCrosshairMove: vi.fn(),
     unsubscribeCrosshairMove: vi.fn(),
     timeScale: () => ({
-      coordinateToTime: vi.fn((x: number) => 1716256800 + x),
+      coordinateToTime: vi.fn((x: number) => quantizeTimeCoordinates
+        ? 1716256800 + Math.ceil(x / 300) * 300
+        : 1716256800 + x),
       getVisibleLogicalRange: vi.fn(() => ({ from: 0, to: 160 })),
       getVisibleRange: vi.fn(() => ({ from: 1716256500, to: 1716257100 })),
       options: vi.fn(() => ({ barSpacing: 6 })),
@@ -44,10 +46,12 @@ vi.mock('lightweight-charts', () => ({
 type PostedDrawing = { kind: string; board: string; points: { time: number; price: number }[] };
 
 const posted: PostedDrawing[] = [];
+let quantizeTimeCoordinates = false;
 
 describe('App drawings', () => {
   beforeEach(() => {
     posted.length = 0;
+    quantizeTimeCoordinates = false;
     Element.prototype.scrollIntoView = vi.fn();
     Element.prototype.setPointerCapture = vi.fn();
     Element.prototype.releasePointerCapture = vi.fn();
@@ -284,6 +288,9 @@ describe('App drawings', () => {
     render(<App />);
 
     await drawingLine();
+    // Real lightweight-charts coordinateToTime returns a bar time, not a
+    // continuous 1px=1s value. These three x positions are inside one bar.
+    quantizeTimeCoordinates = true;
     const brushButton = screen.getByTitle('画笔');
     fireEvent.click(brushButton);
     expect(brushButton).toHaveClass('selected');
@@ -292,8 +299,12 @@ describe('App drawings', () => {
     fireEvent.pointerDown(overlay, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(overlay, { pointerId: 1, clientX: 20, clientY: 20 });
     fireEvent.pointerMove(overlay, { pointerId: 1, clientX: 40, clientY: 30 });
+    let draftPath = '';
     await waitFor(() => {
-      expect(document.querySelector('polyline.drawing-shape')).toHaveAttribute('points', '10,120 20,120 40,120');
+      const draft = document.querySelector('path.brush-shape');
+      expect(draft).toBeInTheDocument();
+      expect(draft!.getAttribute('d')).toContain(' Q ');
+      draftPath = draft!.getAttribute('d')!;
     });
 
     fireEvent.pointerUp(overlay, { pointerId: 1, clientX: 40, clientY: 30 });
@@ -307,10 +318,10 @@ describe('App drawings', () => {
     expect(posted[0].points.map((point) => point.time)).toEqual([1716256810, 1716256820, 1716256840]);
     expect(brushButton).not.toHaveClass('selected');
 
-    // Saved brush points bypass candlestick flooring too: the first two points
-    // share the 10:00 candle but keep their distinct x coordinates.
+    // Saved brush points bypass candlestick flooring too. Saving only swaps the
+    // draft for the persisted drawing; the same raw points must yield the SAME path.
     await waitFor(() => {
-      expect(document.querySelector('polyline.drawing-shape')).toHaveAttribute('points', '10,120 20,120 40,120');
+      expect(document.querySelector('path.brush-shape')).toHaveAttribute('d', draftPath);
     });
     expect(document.querySelectorAll('circle.drawing-handle')).toHaveLength(0);
     expect(deleteButton()).toBeEnabled();
@@ -330,15 +341,15 @@ describe('App drawings', () => {
     fireEvent.click(overlay, { clientX: 10, clientY: 10 });
     expect(brushButton).not.toHaveClass('selected');
     expect(posted).toHaveLength(0);
-    expect(document.querySelector('polyline.drawing-shape')).toBeNull();
+    expect(document.querySelector('path.brush-shape')).toBeNull();
 
     // Pointer cancellation drops the visible draft and exits the tool.
     fireEvent.click(brushButton);
     fireEvent.pointerDown(overlay, { pointerId: 2, button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(overlay, { pointerId: 2, clientX: 20, clientY: 20 });
-    await waitFor(() => expect(document.querySelector('polyline.drawing-shape')).toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('path.brush-shape')).toBeInTheDocument());
     fireEvent.pointerCancel(overlay, { pointerId: 2, clientX: 20, clientY: 20 });
-    await waitFor(() => expect(document.querySelector('polyline.drawing-shape')).toBeNull());
+    await waitFor(() => expect(document.querySelector('path.brush-shape')).toBeNull());
     expect(brushButton).not.toHaveClass('selected');
     expect(posted).toHaveLength(0);
 
@@ -347,9 +358,9 @@ describe('App drawings', () => {
     fireEvent.click(brushButton);
     fireEvent.pointerDown(overlay, { pointerId: 3, button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(overlay, { pointerId: 3, clientX: 20, clientY: 20 });
-    await waitFor(() => expect(document.querySelector('polyline.drawing-shape')).toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('path.brush-shape')).toBeInTheDocument());
     fireEvent.click(screen.getByTitle('水平直线'));
-    await waitFor(() => expect(document.querySelector('polyline.drawing-shape')).toBeNull());
+    await waitFor(() => expect(document.querySelector('path.brush-shape')).toBeNull());
     expect(posted).toHaveLength(0);
   });
 
@@ -366,22 +377,26 @@ describe('App drawings', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(document.querySelector('polyline.drawing-shape')).toHaveAttribute('points', '10,120 20,120 40,120');
+      expect(document.querySelector('path.brush-shape')).toHaveAttribute('d', expect.stringContaining(' Q '));
     });
+    const initialPath = document.querySelector('path.brush-shape')!.getAttribute('d');
     const getDrawingsCalls = () => fetchMock.mock.calls.filter(([url, init]) => String(url).startsWith('/api/drawings') && init === undefined).length;
     const before = getDrawingsCalls();
 
     fireEvent.click(screen.getByRole('button', { name: '4H' }));
     await waitFor(() => expect(document.querySelector('.chart-status')).toBe(null));
     expect(getDrawingsCalls()).toBe(before);
-    const brush = document.querySelector('polyline.drawing-shape') as SVGPolylineElement;
-    expect(brush).toHaveAttribute('points', '10,120 20,120 40,120');
+    const brush = document.querySelector('path.brush-shape') as SVGPathElement;
+    expect(brush).toHaveAttribute('d', initialPath);
 
     fireEvent.click(brush);
     await waitFor(() => expect(brush).toHaveAttribute('stroke', '#FACC15'));
     expect(document.querySelectorAll('circle.drawing-handle')).toHaveLength(0);
 
     const overlay = document.querySelector('svg.drawing-overlay')!;
+    // The old coordinateToTime drag would quantize both endpoints to the same
+    // bar and erase this 20px horizontal delta.
+    quantizeTimeCoordinates = true;
     fireEvent.pointerDown(brush, { pointerId: 9, button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(overlay, { pointerId: 9, clientX: 30, clientY: 30 });
     fireEvent.pointerUp(overlay, { pointerId: 9, clientX: 30, clientY: 30 });
@@ -391,7 +406,7 @@ describe('App drawings', () => {
     expect(posted[0].points.map((point) => point.price)).toEqual(originalPoints.map((point) => point.price));
 
     fireEvent.click(deleteButton());
-    await waitFor(() => expect(document.querySelector('polyline.drawing-shape')).toBeNull());
+    await waitFor(() => expect(document.querySelector('path.brush-shape')).toBeNull());
   });
 });
 

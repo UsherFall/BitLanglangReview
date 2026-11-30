@@ -6,6 +6,7 @@ import type { ChartDrawing, ChartDrawingKind, ChartPoint, DrawingBoard, SaveChar
 import type { ReviewTimeframe } from '../domain/trade';
 import { nextMagnetMode, snapDrawingPoint, type MagnetMode } from './drawing-snap';
 import { timeframeMs, timeframeTimeForPoint } from './chart-time';
+import { brushPath, timeForBrushCoordinate, type BrushCoordinateContext } from './chart-brush';
 
 /**
  * The drawing layer of a chart: the tool row, the SVG overlay, the drag
@@ -215,6 +216,15 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     return { refPrice: last.close, refTime: last.timestamp };
   }
 
+  /** Brush uses sub-bar time; the other tools intentionally keep bar/magnet semantics. */
+  function brushPointFromPointer(event: React.PointerEvent<SVGElement>): ChartPoint | null {
+    const chart = chartApiRef.current;
+    const continuous: BrushCoordinateContext | null = chart
+      ? { chart, timeframe, candles: readCandles(options.candles) }
+      : null;
+    return pointFromPointer(event, chart, seriesRef.current, overlayRef.current, null, continuous);
+  }
+
   async function saveDrawing(input: SaveChartDrawingInput) {
     const saved = (await fetch('/api/drawings', {
       method: 'POST',
@@ -263,7 +273,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     // only stops a stale flag from eating the NEXT genuine one.
     suppressBrushClickRef.current = false;
     if (drawingTool !== 'brush' || event.button !== 0 || brushDraftRef.current) return;
-    const point = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+    const point = brushPointFromPointer(event);
     if (!point) return;
     event.preventDefault();
     event.stopPropagation();
@@ -327,7 +337,10 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
   function handleDrawingPointerDown(event: React.PointerEvent<SVGElement>, drawing: ChartDrawing, target: DrawingDragTarget) {
     if (drawing.id === 'draft') return;
     // Unsnapped on purpose: this point only feeds the incremental 'body' translation.
-    const point = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+    // Brush additionally needs continuous time so a whole stroke does not move bar by bar.
+    const point = drawing.kind === 'brush'
+      ? brushPointFromPointer(event)
+      : pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
     if (!point) return;
     event.preventDefault();
     event.stopPropagation();
@@ -341,7 +354,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     const brush = brushDraftRef.current;
     if (brush) {
       if (brush.pointerId !== event.pointerId) return;
-      const point = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+      const point = brushPointFromPointer(event);
       if (!point) return;
       event.preventDefault();
       appendBrushPoint(point);
@@ -349,7 +362,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     }
     const drag = dragRef.current;
     const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, drawingSnap);
-    const rawPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+    const rawPoint = drag?.drawing.kind === 'brush' ? brushPointFromPointer(event) : pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
     if (!snappedPoint || !rawPoint) return;
     if (!drag) {
       if ((drawingTool === 'segment' || drawingTool === 'ray') && draftPoint) setDraftEndPoint(snappedPoint);
@@ -367,7 +380,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     if (brush) {
       if (brush.pointerId !== event.pointerId) return;
       event.preventDefault();
-      const point = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+      const point = brushPointFromPointer(event);
       if (point) appendBrushPoint(point);
       const points = brushDraftRef.current?.points ?? brush.points;
       releaseBrushCapture(brush.pointerId);
@@ -383,7 +396,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     const drag = dragRef.current;
     if (!drag) return;
     const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, drawingSnap);
-    const rawPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
+    const rawPoint = drag.drawing.kind === 'brush' ? brushPointFromPointer(event) : pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
     dragRef.current = null;
     overlayRef.current?.releasePointerCapture(event.pointerId);
     const point = drag.target === 'body' ? rawPoint : snappedPoint;
@@ -522,14 +535,14 @@ function DrawingShape({ drawing, selected, chart, series, timeframe, candles, on
   if (points.some((point) => !point)) return null;
   if (drawing.kind === 'brush') {
     return (
-      <polyline
-        points={points.map((point) => `${point!.x},${point!.y}`).join(' ')}
+      <path
+        d={brushPath(points.map((point) => point!))}
         fill="none"
         stroke={color}
         strokeWidth={width}
         strokeLinecap="round"
         strokeLinejoin="round"
-        className="drawing-shape"
+        className="drawing-shape brush-shape"
         onClick={(event) => { event.stopPropagation(); onSelect(drawing.id); }}
         onPointerDown={(event) => onPointerDown(event, drawing, 'body')}
       />
@@ -582,16 +595,16 @@ export function pointFromMouse(event: React.MouseEvent<SVGSVGElement>, chart: IC
   return pointFromClient(event.clientX, event.clientY, chart, series, overlay, snap);
 }
 
-export function pointFromPointer(event: React.PointerEvent<SVGElement>, chart: IChartApi | null, series: ISeriesApi<'Candlestick'> | null, overlay: SVGSVGElement | null, snap: DrawingSnapOptions | null = null): ChartPoint | null {
-  return pointFromClient(event.clientX, event.clientY, chart, series, overlay, snap);
+export function pointFromPointer(event: React.PointerEvent<SVGElement>, chart: IChartApi | null, series: ISeriesApi<'Candlestick'> | null, overlay: SVGSVGElement | null, snap: DrawingSnapOptions | null = null, continuous: BrushCoordinateContext | null = null): ChartPoint | null {
+  return pointFromClient(event.clientX, event.clientY, chart, series, overlay, snap, continuous);
 }
 
-function pointFromClient(clientX: number, clientY: number, chart: IChartApi | null, series: ISeriesApi<'Candlestick'> | null, overlay: SVGSVGElement | null, snap: DrawingSnapOptions | null = null): ChartPoint | null {
+function pointFromClient(clientX: number, clientY: number, chart: IChartApi | null, series: ISeriesApi<'Candlestick'> | null, overlay: SVGSVGElement | null, snap: DrawingSnapOptions | null = null, continuous: BrushCoordinateContext | null = null): ChartPoint | null {
   if (!chart || !series || !overlay) return null;
   const rect = overlay.getBoundingClientRect();
   const x = clientX - rect.left;
   const y = clientY - rect.top;
-  const time = chart.timeScale().coordinateToTime(x);
+  const time = continuous ? timeForBrushCoordinate(x, continuous) : chart.timeScale().coordinateToTime(x);
   const price = series.coordinateToPrice(y);
   if (typeof time !== 'number' || price == null) return null;
   const point: ChartPoint = { time, price };
@@ -624,11 +637,7 @@ export function moveDrawing(drawing: ChartDrawing, target: DrawingDragTarget, st
 }
 
 /** The chart + timeframe + loaded candles a point time is resolved against. */
-export type TimeCoordinateContext = {
-  chart: IChartApi;
-  timeframe: ReviewTimeframe;
-  candles: Candlestick[];
-};
+export type TimeCoordinateContext = BrushCoordinateContext;
 
 /**
  * The x coordinate of a point time, extrapolated when the time is NOT in the
@@ -654,8 +663,11 @@ export function coordinateForTime(time: number, context: TimeCoordinateContext):
   if (!candles.length) return null;
   const times = [...candles]
     .sort((a, b) => a.timestamp - b.timestamp)
-    .map((candle) => Math.floor(candle.timestamp / 1000));
-  const target = Math.floor(time);
+    .map((candle) => Math.floor(candle.timestamp / 1000))
+    // Free Replay can HOLD future candles without putting them on the series'
+    // time scale. Only real on-scale anchors may bound interpolation / extrapolation.
+    .filter((time) => timeScale.timeToCoordinate(time as UTCTimestamp) != null);
+  const target = time;
   const step = timeframeMs(timeframe) / 1000;
   const barSpacing = timeScale.options().barSpacing;
   if (!Number.isFinite(barSpacing) || barSpacing <= 0) return null;

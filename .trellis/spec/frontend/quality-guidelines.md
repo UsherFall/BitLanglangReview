@@ -18,6 +18,7 @@ When changing trade review charts, verify:
 - Entry and exit markers are placed on the containing candlestick for the active Review Timeframe.
 - On-demand loading can expand both earlier and later without changing the Chart Navigation Anchor.
 - Drawings remain instrument-level **within their board** (10/26: `scan` = 选品抽屉, `review` = 复盘/回溯) and appear across trades/timeframes for the same Instrument on that board; the two boards never show each other's lines, and only the `scan` board feeds the 距线 column. Cross-timeframe appearance also holds at RENDER time (10/28): a line whose anchor is outside the loaded candles of the current timeframe must still draw — the app-level test mock must make `timeToCoordinate` return null outside the loaded candles, or the extrapolation path (`coordinateForTime`) is never exercised.
+- Brush regression tests (11/30) must reproduce REAL bar quantization: never treat `coordinateToTime(x)` as `baseTime + x` / `1px=1s` and claim sub-bar fidelity. `tests/chart-brush.test.ts` owns continuous x↔time round-trips, unequal gaps, hidden-future anchors, endpoint preservation and sharp-turn cases; `tests/app-drawings.test.tsx` covers raw POST points, identical draft/saved path, continuous body drag, cancellation and cross-timeframe display.
 
 When changing Free Replay, verify:
 
