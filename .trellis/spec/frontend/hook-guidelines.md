@@ -54,6 +54,20 @@ When an effect can race with user navigation, guard stale work with a stable key
 
 Keyboard shortcuts belong to Free Replay mode only and should ignore focused form controls. Follow the `ArrowRight` and `ArrowLeft` handler in `App.tsx`.
 
+### Stateful Shortcut Commands
+
+When a subscribed handler calls a command that closes over React state, the subscription effect must depend on EVERY captured state value needed by that command, or read the latest command through a ref. Do not replace a state object with one unchanged field (for example `paperTrading` → `paperTrading.active`) merely to reduce resubscription: setting a stop or closing a position keeps `active=true`, so ArrowRight would commit the old Paper snapshot and can drop the stop or resurrect a closed position.
+
+```tsx
+// Wrong: stop / close updates do not rebind this listener.
+}, [freeReplay, paperTrading.active]);
+
+// Correct: reveal reads the render with the latest Paper state.
+}, [freeReplay, paperTrading]);
+```
+
+Regression coverage must drive the real subscription, not only the latest button prop: change Paper while `active` stays constant, then send ArrowRight and assert the resulting fill/position. `tests/app-free-replay.test.tsx` covers both a newly set stop and a manual full close.
+
 Pointer and chart event handlers should preserve navigation stability. Before applying delayed candle renders, capture the current visible range and navigation anchor, then restore the range after `series.setData`.
 
 ## Common Mistakes

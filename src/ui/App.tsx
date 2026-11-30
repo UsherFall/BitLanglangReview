@@ -660,7 +660,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [reviewMode, freeReplay, freeReplayCandles, timeframe, paperTrading.active, reviewStatus, revealPending]);
+  }, [reviewMode, freeReplay, freeReplayCandles, timeframe, paperTrading, reviewStatus, revealPending]);
 
   useEffect(() => {
     selectedTradeRowRef.current?.scrollIntoView({ block: 'center' });

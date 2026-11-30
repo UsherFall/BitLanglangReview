@@ -796,6 +796,63 @@ describe('App Free Replay', () => {
     expect(screen.queryByLabelText(/删除仓1止损/)).not.toBeInTheDocument();
   });
 
+  it('uses the latest stop when ArrowRight reveals a candle after a Paper update', async () => {
+    stubFreeReplayFetch({
+      onCandles: () => Response.json({ candles: [
+        makeCandle('2024-05-21T09:55:00+08:00', { open: 100, high: 101, low: 99, close: 100 }),
+        makeCandle('2024-05-21T10:00:00+08:00', { open: 100, high: 101, low: 99, close: 100 }),
+        makeCandle('2024-05-21T10:05:00+08:00', { open: 100, high: 101, low: 94, close: 96 }),
+      ] }),
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '回溯复盘' }));
+    await waitFor(() => expect(screen.getByLabelText('交易对')).toHaveValue('BTCUSDT'));
+    fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: '2024-05-21 10:00' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始回溯复盘' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始模拟交易' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '市价开仓' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '市价开仓' }));
+    // Bind the keyboard listener once with an unprotected open position.
+    fireEvent.click(screen.getByRole('button', { name: '下一根 K 线' }));
+    fireEvent.change(screen.getByLabelText('仓1 止损价'), { target: { value: '95' } });
+    fireEvent.click(screen.getByRole('button', { name: '设仓1止损' }));
+    expect(screen.getByRole('button', { name: '改仓1止损' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+
+    expect(screen.getAllByText('-50.00 USDT').length).toBeGreaterThan(0);
+    expect(screen.queryByText('持仓')).not.toBeInTheDocument();
+  });
+
+  it('does not resurrect a manually closed position when ArrowRight reveals the next candle', async () => {
+    stubFreeReplayFetch({
+      onCandles: () => Response.json({ candles: [
+        makeCandle('2024-05-21T09:55:00+08:00', { open: 100, high: 101, low: 99, close: 100 }),
+        makeCandle('2024-05-21T10:00:00+08:00', { open: 100, high: 101, low: 99, close: 100 }),
+        makeCandle('2024-05-21T10:05:00+08:00', { open: 100, high: 101, low: 99, close: 100 }),
+      ] }),
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '回溯复盘' }));
+    await waitFor(() => expect(screen.getByLabelText('交易对')).toHaveValue('BTCUSDT'));
+    fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: '2024-05-21 10:00' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始回溯复盘' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始模拟交易' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '市价开仓' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '市价开仓' }));
+    // Bind the keyboard listener with the open position, then close by button.
+    fireEvent.click(screen.getByRole('button', { name: '下一根 K 线' }));
+    fireEvent.click(screen.getByRole('button', { name: '市价平仓' }));
+    expect(screen.getByRole('button', { name: '市价开仓' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '单子 (1)' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+
+    expect(screen.getByRole('button', { name: '市价开仓' })).toBeInTheDocument();
+    expect(screen.queryByText('持仓')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '单子 (1)' })).toBeInTheDocument();
+  });
+
   it('replays only the post-progress 15m segment after switching a stopped position to 1H', async () => {
     const candleRequests: string[] = [];
     stubFreeReplayFetch({

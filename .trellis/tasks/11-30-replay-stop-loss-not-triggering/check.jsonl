@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Replay 必需质量验证与 App 回归要求"}
+{"file": ".trellis/spec/frontend/free-replay-session-lifecycle.md", "reason": "核对止损、平仓和跨周期行为不回退"}
+{"file": ".trellis/tasks/11-30-replay-stop-loss-not-triggering/research/keyboard-stale-paper-repro.md", "reason": "按修复前失败的两条真实路径验收"}
