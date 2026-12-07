@@ -44,8 +44,11 @@ describe('Bitget Position Store', () => {
   it('reports the newest close time for incremental sync decisions', () => {
     const store = new BitgetPositionStore(':memory:');
     expect(store.maxUtime()).toBeNull();
+    expect(store.hasPosition('id-a')).toBe(false);
     store.upsertRows([cached(rowA, 'id-a'), cached(rowB, 'id-b')]);
     expect(store.maxUtime()).toBe(1700001600000);
+    expect(store.hasPosition('id-a')).toBe(true);
+    expect(store.hasPosition('missing')).toBe(false);
   });
 
   it('upserts orders idempotently and groups them by symbol in traded order', () => {

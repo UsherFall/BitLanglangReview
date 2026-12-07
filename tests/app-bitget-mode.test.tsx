@@ -124,8 +124,32 @@ describe('Bitget review module', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '同步仓位' }));
     await waitFor(() => expect(screen.getByText(/同步完成：拉取 2 条/)).toBeInTheDocument());
+    // The default automatic mode lets the server choose maxUtime / its empty-cache fallback.
+    const syncRequest = fetchMock.mock.calls.find(([url, init]) => url === '/api/bitget/sync' && init?.method === 'POST');
+    expect(JSON.parse(syncRequest?.[1]?.body ?? '{}')).toEqual({});
     // The trade queue endpoint for the Bitget source was hit.
     expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/bitget/trades'))).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  it('allows an explicit fixed range to override automatic incremental sync', async () => {
+    const fetchMock = makeFetch({ configured: true });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '同步仓位' })).toBeInTheDocument());
+    fireEvent.change(screen.getByRole('combobox', { name: '同步范围' }), { target: { value: '7' } });
+
+    const earliest = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    fireEvent.click(screen.getByRole('button', { name: '同步仓位' }));
+    const latest = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    await waitFor(() => expect(screen.getByText(/同步完成/)).toBeInTheDocument());
+
+    const syncRequest = fetchMock.mock.calls.find(([url, init]) => url === '/api/bitget/sync' && init?.method === 'POST');
+    const body = JSON.parse(syncRequest?.[1]?.body ?? '{}') as { startTime?: number };
+    expect(body.startTime).toBeGreaterThanOrEqual(earliest);
+    expect(body.startTime).toBeLessThanOrEqual(latest);
     vi.unstubAllGlobals();
   });
 

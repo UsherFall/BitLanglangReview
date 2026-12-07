@@ -10,6 +10,8 @@ import type { BitgetSyncResult } from './bitget-sync';
 import type { ReviewStore } from './review-store';
 import { readBody, send, tagPayload, toQueueOptions } from './route-support';
 
+const BITGET_HISTORY_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
+
 export type BitgetRoutesDependencies = {
   reviewStore: ReviewStore;
   bitgetPositionStore: BitgetPositionStore;
@@ -62,9 +64,11 @@ export function registerBitgetRoutes(server: ViteDevServer, deps: BitgetRoutesDe
     const configuredKeys = keys.load();
     if (!configuredKeys) return send(res, 400, { error: '尚未配置 Bitget API key' });
     const parsed = JSON.parse((await readBody(req)) || '{}') as { startTime?: unknown; wipe?: unknown };
-    const fromMs = typeof parsed.startTime === 'number' && Number.isFinite(parsed.startTime)
+    const explicitFromMs = typeof parsed.startTime === 'number' && Number.isFinite(parsed.startTime)
       ? parsed.startTime
-      : Date.now() - 90 * 24 * 60 * 60 * 1000;
+      : null;
+    const retentionFloor = Date.now() - BITGET_HISTORY_LOOKBACK_MS;
+    const fromMs = explicitFromMs ?? Math.max(bitgetPositionStore.maxUtime() ?? retentionFloor, retentionFloor);
     if (fromMs < 0) return send(res, 400, { error: 'Invalid startTime' });
     try {
       const result = await createSyncService(configuredKeys).sync({ fromMs, wipe: parsed.wipe === true });

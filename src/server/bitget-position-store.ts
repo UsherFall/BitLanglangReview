@@ -120,6 +120,11 @@ export class BitgetPositionStore {
     return row.value ?? null;
   }
 
+  /** Primary-key existence check used before sync upserts identify new rounds. */
+  hasPosition(id: string): boolean {
+    return this.db.prepare('select 1 from bitget_positions where id = ? limit 1').get(id) !== undefined;
+  }
+
   deleteByTime(startMs: number, endMs: number): number {
     const result = this.db.prepare('delete from bitget_positions where ctime >= ? and ctime <= ?').run(startMs, endMs);
     return result.changes;

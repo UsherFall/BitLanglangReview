@@ -169,4 +169,49 @@ describe('Bitget Sync Service', () => {
     await service.sync({ fromMs: 1700000000000, toMs: 1702600000000, wipe: true });
     expect(store.listOrdersBySymbol().get('BTCUSDT')).toBeUndefined();
   });
+
+  it('re-reads the exact close-time boundary and dedupes same-time positions', async () => {
+    const store = new BitgetPositionStore(':memory:');
+    const anchor = row('BTCUSDT', '1700000000000', 'long');
+    const boundary = Number(anchor.utime);
+    const reader = readerWith([anchor]);
+    const service = new BitgetSyncService(reader, store, { orderPageDelayMs: 0 });
+    await service.sync({ fromMs: Number(anchor.ctime) - 1, toMs: boundary + DAY });
+
+    const sameBoundary = {
+      ...row('ETHUSDT', String(boundary - 1000), 'short'),
+      utime: String(boundary),
+    };
+    reader.fetchHistoryPositionsPage = vi.fn(async () => [anchor, sameBoundary]);
+    await service.sync({ fromMs: boundary, toMs: boundary + DAY });
+    expect(store.listAll()).toHaveLength(2);
+
+    await service.sync({ fromMs: boundary, toMs: boundary + DAY });
+    expect(store.listAll()).toHaveLength(2);
+  });
+
+  it('extends order history only for newly discovered positions', async () => {
+    const store = new BitgetPositionStore(':memory:');
+    const anchor = row('BTCUSDT', '1700000000000', 'long');
+    const boundary = Number(anchor.utime);
+    const reader = readerWith([anchor]);
+    const service = new BitgetSyncService(reader, store, { orderPageDelayMs: 0 });
+    await service.sync({ fromMs: Number(anchor.ctime) - 1, toMs: boundary + DAY });
+
+    const existingOnlyOrders = vi.fn(async (_input: { startTime: number }) => []);
+    reader.fetchHistoryPositionsPage = vi.fn(async () => [anchor]);
+    reader.fetchOrdersPage = existingOnlyOrders;
+    await service.sync({ fromMs: boundary, toMs: boundary + DAY });
+    expect(existingOnlyOrders.mock.calls[0]?.[0].startTime).toBe(boundary);
+
+    const fresh = {
+      ...row('ETHUSDT', String(boundary - 2 * DAY), 'short'),
+      utime: String(boundary + 1000),
+    };
+    const withNewOrders = vi.fn(async (_input: { startTime: number }) => []);
+    reader.fetchHistoryPositionsPage = vi.fn(async () => [anchor, fresh]);
+    reader.fetchOrdersPage = withNewOrders;
+    await service.sync({ fromMs: boundary, toMs: boundary + DAY });
+    expect(withNewOrders.mock.calls[0]?.[0].startTime).toBe(Number(fresh.ctime));
+  });
 });

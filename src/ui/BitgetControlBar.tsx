@@ -19,7 +19,7 @@ export function BitgetControlBar({ onDataChanged }: Props) {
   const [apiKey, setApiKey] = useState('');
   const [secret, setSecret] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [days, setDays] = useState(90);
+  const [range, setRange] = useState('auto');
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -68,12 +68,14 @@ export function BitgetControlBar({ onDataChanged }: Props) {
     setError('');
     setNotice('');
     setSyncing(true);
-    const startTime = Date.now() - days * 24 * 60 * 60 * 1000;
+    const requestBody = range === 'auto'
+      ? {}
+      : { startTime: Date.now() - Number(range) * 24 * 60 * 60 * 1000 };
     try {
       const response = await fetch('/api/bitget/sync', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ startTime }),
+        body: JSON.stringify(requestBody),
       });
       const body = (await response.json().catch(() => null)) as (SyncResult & { error?: string }) | null;
       if (!response.ok || !body || body.error) {
@@ -123,7 +125,8 @@ export function BitgetControlBar({ onDataChanged }: Props) {
   return (
     <div className="bitget-control">
       <div className="bitget-sync-row">
-        <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+        <select aria-label="同步范围" value={range} onChange={(event) => setRange(event.target.value)}>
+          <option value="auto">自动续拉（空库近 90 天）</option>
           {RANGE_OPTIONS.map((option) => <option key={option.days} value={option.days}>{option.label}</option>)}
         </select>
         <button type="button" className="save-button" disabled={syncing} onClick={() => void handleSync()}>

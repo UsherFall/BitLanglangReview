@@ -4,11 +4,41 @@ import type { BitgetPositionStore } from '../src/server/bitget-position-store';
 import { ReviewStore } from '../src/server/review-store';
 import { captureRoutes, invokeRoute } from './route-test-utils';
 
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 1_800_000_000_000;
+
 let reviewStore: ReviewStore | undefined;
 afterEach(() => {
   reviewStore?.close();
   reviewStore = undefined;
+  vi.useRealTimers();
 });
+
+function configuredSyncRoute(maxUtime: number | null) {
+  reviewStore = new ReviewStore(':memory:');
+  const sync = vi.fn(async (input: { fromMs: number; wipe?: boolean }) => ({
+    fetchedRows: 0,
+    uniqueRows: 0,
+    ordersFetched: 0,
+    ordersError: null,
+    fromMs: input.fromMs,
+    toMs: NOW,
+  }));
+  const readMaxUtime = vi.fn(() => maxUtime);
+  const positionStore = { maxUtime: readMaxUtime } as unknown as BitgetPositionStore;
+  const { handlers } = captureRoutes((server) => registerBitgetRoutes(server, {
+    reviewStore: reviewStore!,
+    bitgetPositionStore: positionStore,
+    scopedReviewsForModule: () => [],
+    keys: {
+      load: () => ({ apiKey: 'key', secret: 'secret', passphrase: 'pass' }),
+      save: vi.fn(),
+      clear: vi.fn(),
+    },
+    createSyncService: () => ({ sync }),
+  }));
+  return { handler: handlers.get('/api/bitget/sync')!, sync, readMaxUtime };
+}
 
 describe('registerBitgetRoutes', () => {
   it('isolates key/sync Adapters and returns an empty unconfigured queue', async () => {
@@ -48,5 +78,34 @@ describe('registerBitgetRoutes', () => {
     const sync = await invokeRoute(handlers.get('/api/bitget/sync')!, { method: 'POST', body: {} });
     expect(sync.status).toBe(400);
     expect(createSyncService).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'recent cached close', cachedCloseMs: NOW - 10 * DAY, expectedFromMs: NOW - 10 * DAY },
+    { name: 'empty cache', cachedCloseMs: null, expectedFromMs: NOW - 90 * DAY },
+    { name: 'stale cached close', cachedCloseMs: NOW - 120 * DAY, expectedFromMs: NOW - 90 * DAY },
+  ])('uses the automatic incremental boundary for $name', async ({ cachedCloseMs, expectedFromMs }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const { handler, sync, readMaxUtime } = configuredSyncRoute(cachedCloseMs);
+
+    const response = await invokeRoute(handler, { method: 'POST', body: {} });
+
+    expect(response.status).toBe(200);
+    expect(readMaxUtime).toHaveBeenCalledOnce();
+    expect(sync).toHaveBeenCalledWith({ fromMs: expectedFromMs, wipe: false });
+  });
+
+  it('keeps an explicit range ahead of the cached incremental boundary', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const { handler, sync, readMaxUtime } = configuredSyncRoute(NOW - DAY);
+    const startTime = NOW - 7 * DAY;
+
+    const response = await invokeRoute(handler, { method: 'POST', body: { startTime, wipe: true } });
+
+    expect(response.status).toBe(200);
+    expect(readMaxUtime).not.toHaveBeenCalled();
+    expect(sync).toHaveBeenCalledWith({ fromMs: startTime, wipe: true });
   });
 });

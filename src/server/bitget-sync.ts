@@ -76,8 +76,16 @@ export class BitgetSyncService {
     const rows = await this.collectRange(fromMs, toMs, MAX_PAGE_LIMIT);
     const byId = new Map<string, CachedBitgetPosition>();
     const fetchedAt = new Date().toISOString();
+    let ordersFromMs = fromMs;
     for (const row of rows) {
-      byId.set(makeBitgetTradeId(row), toCached(row, fetchedAt));
+      const cached = toCached(row, fetchedAt);
+      // A newly closed round may have opened before the incremental close-time
+      // anchor. Extend orders only for new rows; an existing long-held boundary
+      // row must not force the same historical order backfill on every sync.
+      if (!this.store.hasPosition(cached.id) && Number.isFinite(cached.ctime) && cached.ctime >= 0) {
+        ordersFromMs = Math.min(ordersFromMs, cached.ctime);
+      }
+      byId.set(cached.id, cached);
     }
     this.store.upsertRows([...byId.values()]);
 
@@ -85,7 +93,7 @@ export class BitgetSyncService {
     let ordersFetched = 0;
     let ordersError: string | null = null;
     try {
-      ordersFetched = await this.collectOrders(fromMs, toMs);
+      ordersFetched = await this.collectOrders(ordersFromMs, toMs);
     } catch (error) {
       ordersError = error instanceof Error ? error.message : String(error);
     }

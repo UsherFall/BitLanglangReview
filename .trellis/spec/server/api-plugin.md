@@ -23,7 +23,7 @@ Current routes:
 - `GET /api/trades` builds the Review Queue and returns `trades`, source workbook `instruments`, and saved `tags`.
 - `GET /api/bitget/trades` is the same Review Queue contract for the Bitget source: it maps cached `bitget_positions` rows to `Trade`s and additionally returns `configured: boolean`.
 - `GET /api/bitget/config` returns `{ configured: boolean }` (never key material). `POST /api/bitget/config` accepts `{ apiKey, secret, passphrase }` (all required, ≤256 chars) and writes `data/bitget-keys.json`. `DELETE /api/bitget/config` clears the file.
-- `POST /api/bitget/sync` accepts `{ startTime?: ms, wipe?: boolean }` (default: now − 90 days), pulls Bitget `history-position` windows, and returns `{ fetchedRows, uniqueRows, fromMs, toMs }`. Errors surface as HTTP 502 with the exchange `msg` (e.g. invalid key / passphrase / IP whitelist).
+- `POST /api/bitget/sync` accepts `{ startTime?: ms, wipe?: boolean }`. Omitting `startTime` selects the automatic incremental contract below; an explicit value always wins for first-sync/backfill. Returns `{ fetchedRows, uniqueRows, fromMs, toMs }`; errors surface as HTTP 502 with the exchange `msg`.
 - `POST /api/reviews` saves tags and one note for a Trade. Accepts an optional `module: 'trade' | 'bitget'` and answers `{ review, tags, tagCounts }` — the saved review PLUS the module-scoped tag list and per-tag counts (same `scopedReviewsForModule` + `tagPayload` helpers the tag rename/delete routes use), so the UI can patch its tag counts in place after an add/remove instead of leaving a stale 「N 笔」.
 - `GET /api/free-replay/instruments` returns OKX SWAP instruments.
 - `GET /api/free-replay/sessions` lists saved Free Replay sessions (`updated_at` desc); `PUT` upserts one keyed by `instrument` + `startTime`, accepts `reviewStatus: 'active' | 'ended'` (missing = `active`, anything else = 400) and returns the normalized status explicitly; `DELETE` removes one keyed by `instrument` + `startTime` **and atomically cascades its Paper Round reviews away** through `freeReplaySessionStore.deleteSessionWithPaperReviews(..., 'paper:{instrument}:{startTime}:')`, answering `{ ok: true, deletedReviews }`. Both deletes use one SQLite transaction, so a review failure rolls the session deletion back. The prefix carries the TRAILING COLON — without it a session whose start time merely shares the leading digits loses a neighbouring session's annotations.
@@ -33,6 +33,68 @@ Current routes:
 - `GET /api/scan` runs a instrument scan (选品). V1 supports only `method=shrink`; full contract in `coin-scan.md`.
 - `GET /api/market-heat?anchor=<epochMs>&instrument=<reviewSymbol>` computes the anchor-time market temperature for the review pool (5-tier 温度 + stats + 涨跌榜 + skips). Full contract in `market-heat.md`.
 - `GET /api/drawings`, `POST /api/drawings`, and `DELETE /api/drawings` manage instrument-level Chart Drawings.
+
+## Bitget Automatic Incremental Sync
+
+### 1. Scope / Trigger
+
+Apply this contract when changing `BitgetControlBar`, `/api/bitget/sync`, `BitgetSyncService`, or the position/order cache. The daily action is ONE existing 「同步仓位」button: the default select value is `auto`; explicit recent 7/30/90-day options remain available for first sync and backfill. Do not derive the anchor from the filtered/sorted React queue.
+
+### 2. Signatures
+
+```ts
+POST /api/bitget/sync
+// automatic: {}
+// explicit range / wipe: { startTime: number, wipe?: boolean }
+
+BitgetPositionStore.maxUtime(): number | null
+BitgetPositionStore.hasPosition(id: string): boolean
+BitgetSyncService.sync({ fromMs, toMs?, wipe? })
+```
+
+### 3. Contracts
+
+- Automatic `fromMs = max(maxUtime ?? now - 90d, now - 90d)`. Recent caches therefore start at the exact newest close; empty/stale caches start at the 90-day floor.
+- The boundary is INCLUSIVE by value: use `maxUtime`, never `maxUtime + 1`. Re-fetching that millisecond discovers another position with the same `utime`; stable-ID upsert prevents duplicates.
+- Explicit finite `startTime` bypasses `maxUtime` entirely and preserves existing `wipe` behavior.
+- Before position upsert, identify rows whose IDs are absent via `hasPosition`. The order pass starts at `min(fromMs, ...newRows.validCtime)` so a newly discovered long-held round includes its earlier opening fills. Existing boundary rows MUST NOT extend this lookback.
+- Positions still commit when orders fail; the response carries `ordersError`, and a successful position sync still triggers the existing queue refresh.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| No Bitget key | HTTP 400; no store anchor read or sync |
+| Explicit negative `startTime` | HTTP 400 |
+| Automatic empty / stale cache | `fromMs = now - 90d` |
+| Position request fails | Existing HTTP 502 path |
+| Order request fails after positions load | HTTP 200 with position counts + `ordersError`; positions retained |
+
+### 5. Good / Base / Bad Cases
+
+- Good: cached close is 10 days old → automatic sync starts at that exact timestamp, including same-ms rows.
+- Base: no cache or last close is 120 days old → automatic sync starts 90 days ago.
+- Bad: using the last visible queue row, adding 1ms, or starting orders at the close anchor for every new round → respectively filter-dependent gaps, same-ms loss, or missing opening fills.
+
+### 6. Tests Required
+
+- `tests/bitget-routes.test.ts`: recent/empty/stale automatic anchors and explicit `startTime` + `wipe` precedence.
+- `tests/bitget-sync.test.ts`: same-`utime` rediscovery/idempotence; new-round `ctime` order extension; existing boundary row does not extend it.
+- `tests/bitget-position-store.test.ts`: `maxUtime`, `hasPosition`, and idempotent upsert.
+- `tests/app-bitget-mode.test.tsx`: auto sends `{}`, explicit 7 days sends its computed `startTime`, success refreshes the queue.
+
+### 7. Wrong vs Correct
+
+```ts
+// Wrong: exclusive boundary and incomplete long-held order history.
+const fromMs = store.maxUtime()! + 1;
+await collectOrders(fromMs, toMs);
+
+// Correct: inclusive cached anchor; only newly discovered rows extend orders.
+const fromMs = Math.max(store.maxUtime() ?? retentionFloor, retentionFloor);
+const ordersFromMs = Math.min(fromMs, ...newPositionCtimes);
+await collectOrders(ordersFromMs, toMs);
+```
 
 ## Gotcha: Connect middleware strips the mount prefix
 
