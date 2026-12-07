@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 20
-- **Last Active**: 2026-11-30
+- **Total Sessions**: 21
+- **Last Active**: 2026-12-07
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~470 | Active |
+| `journal-1.md` | ~492 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 21 | 2026-12-07 | 个人交割单自动增量续拉 | `288a4d0` | `master` |
 | 20 | 2026-11-30 | 修复自由画笔抖动与轻度平滑 | `5c89914` | `master` |
 | 19 | 2026-11-30 | 修复回溯键盘推进旧持仓快照 | `d74d9c1` | `master` |
 | 18 | 2026-11-27 | 修复跨周期误触止损并恢复合并持仓 | `956d654` | `fix/replay-coarse-stop-correction` |

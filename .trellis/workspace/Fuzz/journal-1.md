@@ -468,3 +468,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 21: 个人交割单自动增量续拉
+<!-- trellis-session: v=2 fp=a02d44399a78ccc7 -->
+
+**Date**: 2026-12-07
+**Task**: 个人交割单自动增量续拉
+**Branch**: `master`
+
+### Summary
+
+个人交割单默认从 maxUtime 增量续拉，保留固定区间补历史；覆盖同毫秒去重、90 天兜底与长持仓订单回拉。聚焦 24 项及 TypeScript 检查通过；全量 805 项通过，既有 level-alert-parity 因缺少被忽略的研究 pool 数据未运行。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `288a4d0` | feat(bitget): 支持个人交割单自动增量续拉 |
+
+### Status
+
+[OK] **Completed**
