@@ -1,0 +1,5 @@
+{"file":".trellis/spec/frontend/state-management.md","reason":"核查同步后队列仍通过既有 App 数据流刷新，且锚点不受筛选排序影响。"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"按项目要求运行 UI 聚焦测试、全量 Vitest、TypeScript 与 diff 检查。"}
+{"file":".trellis/spec/server/api-plugin.md","reason":"核查自动与显式同步请求、负数校验、wipe 和 502 行为不回归。"}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"核查仓位/订单幂等、maxUtime 与无 migration 的 store 改动。"}
+{"file":".trellis/tasks/12-07-personal-statement-incremental-fetch/research/current-state.md","reason":"审查同毫秒边界、90 天保留窗口和新增长持仓订单完整性。"}

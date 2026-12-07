@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/state-management.md","reason":"保持 Bitget 同步成功后的 tradeRefreshToken 与队列刷新边界，不把缓存锚点移入 React 列表状态。"}
+{"file":".trellis/spec/server/api-plugin.md","reason":"修改 /api/bitget/sync 时必须保持路由依赖注入、请求校验、错误和响应契约。"}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"复用 maxUtime、稳定 ID 幂等 upsert，并以主键存在性查询支持新仓位订单范围。"}
+{"file":".trellis/tasks/12-07-personal-statement-incremental-fetch/research/current-state.md","reason":"实现时遵守同毫秒边界、90 天保留窗口和新增长持仓订单完整性约束。"}
