@@ -512,3 +512,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 23: 选品页视觉行情分析原型
+<!-- trellis-session: v=2 fp=0cc1aa96f591bbb9 -->
+
+**Date**: 2026-12-12
+**Task**: 选品页视觉行情分析原型
+**Branch**: `master`
+
+### Summary
+
+完成选品页视觉行情分析原型：同源热度与基础资产观察池、自主整数窗口、真实裸 K PNG、Pi SDK 图片工具与结构化保存、SQLite 审计、取消/超时、当前任务面板。真实视觉 smoke 与 UI smoke 通过；修复 120 秒预算不足并用真实 SANTOS 重放验证。提交 7dad2af。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7dad2af` | feat(scan): 增加视觉大模型行情分析原型 |
+
+### Status
+
+[OK] **Completed**
