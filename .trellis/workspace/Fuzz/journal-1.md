@@ -490,3 +490,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 22: 优化回溯复盘焦点单结果视图
+<!-- trellis-session: v=2 fp=52124130b9702b08 -->
+
+**Date**: 2026-12-12
+**Task**: 优化回溯复盘焦点单结果视图
+**Branch**: `master`
+
+### Summary
+
+剪刀开关恢复原视口且避免 setData 触发二次翻页；查看本单结果默认只留本单开平点，眼睛可显式恢复全部；真实 Chrome 验证双向零位移，806 项可运行测试通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bd1bcb9` | feat(replay): 优化焦点单结果视图交互 |
+
+### Status
+
+[OK] **Completed**
