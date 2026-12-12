@@ -1,0 +1,3 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"核对剪刀开关不重定位、结果视图本单两点、眼睛显式恢复全部及既有 Focus 生命周期。"}
+{"file":".trellis/spec/frontend/free-replay-dataset.md","reason":"确认改动没有破坏 Cursor/Focus/Active/Rendered 数据所有权或新增第二份可变数据。"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"核对标记落点、无未来、跨周期、完整测试和 TypeScript 等质量门槛。"}

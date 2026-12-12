@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"遵循焦点单开仓前视图、开平仓点集、工具栏和视口锚定的现有契约，并更新被本任务取代的条款。"}
+{"file":".trellis/spec/frontend/free-replay-dataset.md","reason":"保持 Cursor/Focus/Active/Rendered 数据所有权、揭示边界与加载规则不变。"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"保持 App 派生焦点单点集与 Chart 临时 UI 状态的边界，不引入持久化或全局状态。"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"落实 Free Replay 标记落点、未来隐藏、跨周期 Focus 和完整回归验证要求。"}
