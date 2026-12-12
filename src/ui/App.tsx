@@ -13,6 +13,7 @@ import { isSameVisibleRange, shouldLoadLater, type VisibleTimeRange } from './ch
 import { visibleRangeForAnchor, type NavigationAnchor, type NumericVisibleRange } from './chart-navigation-anchor';
 import { formatChartPrice } from './chart-price';
 import { applyChartPriceScaleMode, resetChartPriceScale, type ChartPriceScaleMode } from './chart-scale';
+import { captureViewport, restoreViewportTimeRange } from './chart-viewport';
 import { containingCandleTimestamp, entryVisibleRange, formatChartTime, timeframeMs, timeframeTimeForPoint } from './chart-time';
 import { chartMarketContext } from './chart-market-context';
 import { cursorAnchoredLogicalRange, cursorAnchoredTimeRange, visibleBarCountForLogicalRange, visibleBarCountForWidth } from './chart-time-scale';
@@ -1417,7 +1418,10 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
   const { cursorCandles, activeCandles, renderedCandles, loading } = snapshot;
   const [priceScaleMode, setPriceScaleMode] = useState<ChartPriceScaleMode>(PriceScaleMode.Logarithmic);
   const [hoverPercentage, setHoverPercentage] = useState<number | null>(null);
-  const [markersVisible, setMarkersVisible] = useState(true);
+  const [showAllMarkers, setShowAllMarkers] = useState(true);
+  // 剪刀开关事务：setData 可能在库内部改变 base index，下一渲染帧必须恢复
+  // 用户点击前的视口，而不是重新计算一个开仓点锚。
+  const preserveViewportOnCutoffToggleRef = useRef(false);
   // 11/03 焦点单「开仓点前」视图：hideAfterFocus 开启时揭示边界临时换轨到焦点
   // 单的开仓点（focusRequest.timeMs = positionOpenTime）—— 开仓点及之前的 K 线
   // 可见，之后隐藏。图表本地 ephemeral UI 态：退出焦点或换焦点单都复位
@@ -1425,6 +1429,9 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
   // 残留 true 也无害 —— focusRequest 为 null 时 cutoff 派生即 null，边界回到游标。
   const [hideAfterFocus, setHideAfterFocus] = useState(false);
   const focusCutoffMs = hideAfterFocus && focusRequest ? focusRequest.timeMs : null;
+  const markerVisibilityLabel = focusRequest
+    ? (showAllMarkers ? '仅看本单开平仓标记' : '显示全部开平仓标记')
+    : (showAllMarkers ? '隐藏开平仓标记' : '显示开平仓标记');
   /** 渲染/磁吸揭示边界（秒）：焦点隐藏态 = 开仓点前一根毫秒（严格小于
    *  positionOpenTime —— 同周期成交时开仓点 candle 完成于 positionOpenTime，
    *  其下一根恰从该时刻开档、整根是「未来」；粗周期视图下包含 candle 开档
@@ -1463,7 +1470,7 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
       <>
         <button type="button" title="重置价格刻度" aria-label="重置价格刻度" onClick={resetPriceScale}><RefreshCcw size={16} /></button>
         <button type="button" className={priceScaleMode === PriceScaleMode.Logarithmic ? 'selected' : ''} title="对数价格刻度" aria-label="切换对数价格刻度" aria-pressed={priceScaleMode === PriceScaleMode.Logarithmic} onClick={toggleLogPriceScale}><Scale size={16} /></button>
-        <button type="button" className={!markersVisible ? 'selected' : ''} title={markersVisible ? '隐藏开平仓标记' : '显示开平仓标记'} aria-label={markersVisible ? '隐藏开平仓标记' : '显示开平仓标记'} aria-pressed={!markersVisible} onClick={() => setMarkersVisible((current) => !current)}>{markersVisible ? <Eye size={16} /> : <EyeOff size={16} />}</button>
+        <button type="button" className={!showAllMarkers ? 'selected' : ''} title={markerVisibilityLabel} aria-label={markerVisibilityLabel} aria-pressed={!showAllMarkers} onClick={() => setShowAllMarkers((current) => !current)}>{showAllMarkers ? <Eye size={16} /> : <EyeOff size={16} />}</button>
         {/* 11/03 开仓点前视图：只在焦点单存在时出现（不渲染而非禁用 —— 与复盘图
             条件渲染 Eye 的语言一致）。开仓点不在已加载数据里时点击后视图为空，
             再点即恢复。 */}
@@ -1471,10 +1478,15 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
           <button
             type="button"
             className={hideAfterFocus ? 'selected' : ''}
-            title={hideAfterFocus ? '显示开仓点后的 K 线' : '隐藏开仓点后的 K 线'}
-            aria-label={hideAfterFocus ? '显示开仓点后的 K 线' : '隐藏开仓点后的 K 线'}
+            title={hideAfterFocus ? '查看本单结果' : '隐藏开仓点后的 K 线'}
+            aria-label={hideAfterFocus ? '查看本单结果' : '隐藏开仓点后的 K 线'}
             aria-pressed={hideAfterFocus}
-            onClick={() => setHideAfterFocus((current) => !current)}
+            onClick={() => {
+              preserveViewportOnCutoffToggleRef.current = true;
+              // 结果视图默认只留本单开/平点；眼睛仍可显式恢复全部标记。
+              if (hideAfterFocus) setShowAllMarkers(false);
+              setHideAfterFocus((current) => !current);
+            }}
           >
             <Scissors size={16} />
           </button>
@@ -1677,16 +1689,31 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
     if (!series || !chart) return;
     // 11/03 揭示边界换轨：焦点隐藏态（开仓点前视图）传开仓点前的严格边界，
     // 其余传游标 —— 渲染、磁吸、翻页闸各读自己的边界口径。开仓点包含 candle
-    // （开档时间 < positionOpenTime）保留，「开仓点及之前」；之后的点因时间
-    // 不在 series 数据里由 primitive（timeToCoordinate null）自动不画。
-    const visibleCandles = visibleCandlesForFreeReplay(renderedCandles, revealBoundary);
+    // （开档时间 < positionOpenTime）保留，「开仓点及之前」；之后只保留空白
+    // 时间位，真实 OHLC 与 primitive 点集都按边界过滤（见下）。
+    // 12/11：游标时间轴在开仓前/结果视图间保持完全一致。隐藏区只从真实蜡烛
+    // 变为空白占位，不从 series 删除时间位；否则即使不调用定位 API，LWC 仍可能
+    // 因 setData 的数据长度变化钳制/移动视口。
+    const timelineCandles = visibleCandlesForFreeReplay(renderedCandles, replay.cursorTime);
+    const visibleCandles = visibleCandlesForFreeReplay(timelineCandles, revealBoundary);
     const step = timeframeMs(timeframe) / 1000;
     const visibleBars = pendingSwitchVisibleBarsRef.current ?? visibleBarsForChart(chart, chartRef.current);
     const range = cursorAnchoredTimeRange(replay.cursorTime, step, visibleBars);
-    series.setData(chartDataWithWhitespace(visibleCandles, [range.from * 1000, range.to * 1000]));
-    // 喂给 primitive 的蜡烛与 setData 同一份已揭示蜡烛：点价锚（高低点）与
-    // 横坐标来自同一根K线（点集在纯函数层已按已加载蜡烛对齐并过滤未来）。
-    markerPrimitiveRef.current?.setPoints(markersVisible ? paperPoints : focusPoints, visibleCandles);
+    const viewportToRestore = preserveViewportOnCutoffToggleRef.current ? captureViewport(chart) : null;
+    preserveViewportOnCutoffToggleRef.current = false;
+    // setData 自己就会发范围通知；必须在调用前抑制自动翻页，而不是等恢复时再设。
+    if (viewportToRestore) suppressAutoLoadRef.current = true;
+    series.setData(chartDataWithWhitespace(visibleCandles, [
+      range.from * 1000,
+      range.to * 1000,
+      ...timelineCandles.map((candle) => candle.timestamp),
+    ], timelineCandles));
+    // 喂给 primitive 的蜡烛与真实 OHLC 同一份已揭示蜡烛。隐藏区现在仍有空白
+    // 时间位，所以点集也必须显式按 revealBoundary 过滤，不能让未来点借空白位
+    // 获得 x 坐标后以自身 price 画出。
+    const nextPoints = (showAllMarkers ? paperPoints : focusPoints)
+      .filter((point) => point.time <= revealBoundary);
+    markerPrimitiveRef.current?.setPoints(nextPoints, visibleCandles);
     // 11/04 首锚守卫：只认【本 rangeKey】的数据。切周期/会话后的过渡 commit 里
     // renderedCandles 仍是旧周期的数据（加载不会先清空它，避免空白闪变），此时
     // 不消费 initializedRangeKeyRef —— 等新周期数据落地那一帧才锚定，索引口径
@@ -1698,29 +1725,20 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
       // 在后，同一 commit 随后执行；开仓点未加载时它先取开仓点窗口，数据到了再定位）。
       if (!focusRequest) anchorViewportToCursor(range as { from: UTCTimestamp; to: UTCTimestamp });
     }
-  }, [renderedCandles, revealBoundary, replay.cursorTime, replay.instrument, replay.startTime, replay.candleSource, timeframe, paperPoints, focusPoints, markersVisible, rangeKey, snapshot.renderedRangeKey]);
-
-  // 11/03 开启「开仓点前」视图的瞬间把开仓点贴到右缘（右侧留 10 根缓冲，
-  // cursorAnchoredTimeRange 同款）：隐藏后右半屏是空白，居中锚定浪费一半画面。
-  // 本 effect 声明在渲染 effect 之后，同一 commit 里先 setData（数据已收缩）再
-  // 锚定，锚不会被随后的 setData 抹掉。只在 cutoff 变化时锚一次，翻页/数据
-  // 增长不重锚（deps 不含 renderedCandles —— 闭包里的它是锚定那一次 commit 的
-  // 快照，恰为取窗落地后的数据）。开仓点不在已加载数据里（取窗失败的兜底路径）
-  // 时跳过锚定。关闭（cutoff 归 null）不移动视口，蜡烛原地重现。
-  useEffect(() => {
-    if (focusCutoffMs === null) return;
-    const chart = chartApiRef.current;
-    if (!chart) return;
-    const snappedMs = containingCandleTimestamp(focusCutoffMs - 1, timeframe, renderedCandles);
-    if (snappedMs === null) return;
-    const step = timeframeMs(timeframe) / 1000;
-    const visibleBars = visibleBarsForChart(chart, chartRef.current);
-    suppressAutoLoadRef.current = true;
-    chart.timeScale().setVisibleRange(cursorAnchoredTimeRange(Math.floor(snappedMs / 1000), step, visibleBars) as { from: UTCTimestamp; to: UTCTimestamp });
-    window.setTimeout(() => {
-      suppressAutoLoadRef.current = false;
-    }, 0);
-  }, [focusCutoffMs, timeframe]);
+    if (viewportToRestore) {
+      // 不是新定位：只抵消 full setData 的库内 base-index 变化，恢复点击前范围。
+      // 恢复产生的 range 通知也不是用户翻页；提前标记当前范围，阻止订阅回调
+      // 在 suppress 重置后又补一页 earlier/later（二次 setData 会再次移动视口）。
+      if (viewportToRestore.logicalRange) {
+        lastLoadEarlierRangeRef.current = viewportToRestore.logicalRange;
+        lastLoadLaterRangeRef.current = viewportToRestore.logicalRange;
+      }
+      restoreViewportTimeRange(chart, viewportToRestore);
+      window.setTimeout(() => {
+        suppressAutoLoadRef.current = false;
+      }, 0);
+    }
+  }, [renderedCandles, revealBoundary, replay.cursorTime, replay.instrument, replay.startTime, replay.candleSource, timeframe, paperPoints, focusPoints, showAllMarkers, rangeKey, snapshot.renderedRangeKey]);
 
   // 11/03 焦点单退出即复位「开仓点前」视图：焦点是 ephemeral 态，步进/开平仓/
   // 点持仓行/切会话/离开模式都清 orderFocus 走到这。11/04 换焦点单同样复位
@@ -2520,7 +2538,7 @@ function tooltipDataFor(point: MarkerPoint, trade: ReviewedTrade): TooltipData {
   };
 }
 
-function chartDataWithWhitespace(candles: Candlestick[], extraTimestamps: number[] = []) {
+function chartDataWithWhitespace(candles: Candlestick[], extraTimestamps: number[] = [], timelineCandles: Candlestick[] = candles) {
   const real = candles.map((candle) => ({
     time: Math.floor(candle.timestamp / 1000) as UTCTimestamp,
     open: candle.open,
@@ -2528,11 +2546,11 @@ function chartDataWithWhitespace(candles: Candlestick[], extraTimestamps: number
     low: candle.low,
     close: candle.close,
   }));
-  if (candles.length < 2) return real;
+  if (timelineCandles.length < 2) return real;
 
-  const step = inferCandleStep(candles);
-  const first = candles[0].timestamp;
-  const last = candles[candles.length - 1].timestamp;
+  const step = inferCandleStep(timelineCandles);
+  const first = timelineCandles[0].timestamp;
+  const last = timelineCandles[timelineCandles.length - 1].timestamp;
   const padCount = 200;
   const left = Array.from({ length: padCount }, (_, index) => ({
     time: Math.floor((first - step * (padCount - index)) / 1000) as UTCTimestamp,

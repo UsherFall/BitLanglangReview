@@ -480,7 +480,7 @@ describe('App Free Replay', () => {
     fireEvent.click(orderRows[1]);
 
     // 眼睛隐藏后只留焦点单：回合二的开仓点（position-4）+ 它自己的平仓点（fill-6）。
-    fireEvent.click(screen.getByLabelText('隐藏开平仓标记'));
+    fireEvent.click(screen.getByLabelText('仅看本单开平仓标记'));
     await waitFor(() => {
       const points = markerPoints() as Array<{ kind: string; tradeId: string }>;
       expect(points).toHaveLength(2);
@@ -488,8 +488,106 @@ describe('App Free Replay', () => {
     });
 
     // 再点恢复全部四点。
-    fireEvent.click(screen.getByLabelText('显示开平仓标记'));
+    fireEvent.click(screen.getByLabelText('显示全部开平仓标记'));
     await waitFor(() => expect((markerPoints() as unknown[]).length).toBe(4));
+  });
+
+  it('shows only the focused order result and requires an explicit opt-in for all markers', async () => {
+    const candles = ['09:55', '10:00', '10:05', '10:10', '10:15', '10:20']
+      .map((clock, index) => makeCandle(`2024-05-21T${clock}:00+08:00`, { close: 100 + index * 10 }));
+    const candles15m = ['09:45', '10:00', '10:15']
+      .map((clock, index) => makeCandle(`2024-05-21T${clock}:00+08:00`, { timeframe: '15m', close: 100 + index * 10 }));
+    const fill = (id: string, positionId: string, open: string, exit: string, price: number) => ({
+      id,
+      positionId,
+      direction: 'long',
+      entryPrice: price,
+      entryTime: Date.parse(open),
+      positionOpenPrice: price,
+      positionOpenTime: Date.parse(open),
+      exitPrice: price + 10,
+      exitTime: Date.parse(exit),
+      quantity: 1,
+      margin: 100,
+      notional: 1000,
+      leverage: 10,
+      pnl: 10,
+      returnRate: 0.1,
+    });
+    const session = {
+      ...makeSeededSession({
+        timeframe: '5m',
+        cursorTime: Date.parse('2024-05-21T10:20:00+08:00') / 1000,
+        paperTrading: {
+          active: true,
+          startedAtCursorTime: Date.parse('2024-05-21T09:55:00+08:00') / 1000,
+          nextId: 10,
+          pendingEntry: null,
+          pendingExit: null,
+          position: null,
+          trades: [
+            fill('fill-1', 'position-1', '2024-05-21T10:00:00+08:00', '2024-05-21T10:05:00+08:00', 100),
+            fill('fill-2', 'position-2', '2024-05-21T10:05:00+08:00', '2024-05-21T10:10:00+08:00', 110),
+            fill('fill-3', 'position-3', '2024-05-21T10:15:00+08:00', '2024-05-21T10:20:00+08:00', 130),
+          ],
+        },
+      }),
+      progressTime: Date.parse('2024-05-21T10:25:00+08:00') / 1000,
+    };
+    stubFreeReplayFetch({
+      sessions: [session],
+      onCandles: (url) => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('mode') !== 'initial') return Response.json({ candles: [] });
+        return Response.json({ candles: params.get('timeframe') === '15m' ? candles15m : candles });
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '回溯复盘' }));
+    await waitFor(() => expect(screen.getByLabelText('交易对')).toHaveValue('BTCUSDT'));
+    fireEvent.click(screen.getByRole('button', { name: /^BTCUSDT/ }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'BTCUSDT' })).toBeInTheDocument());
+    await waitFor(() => expect(markerPoints()).toHaveLength(6));
+
+    fireEvent.click(screen.getByRole('tab', { name: /单子/ }));
+    const orderRows = screen.getAllByTitle('跳到开仓点');
+    expect(orderRows).toHaveLength(3);
+    fireEvent.click(orderRows[1]);
+    await waitFor(() => expect(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' }));
+    await waitFor(() => expect(lastSetDataRealTimes()).toEqual([
+      Date.parse('2024-05-21T09:55:00+08:00') / 1000,
+      Date.parse('2024-05-21T10:00:00+08:00') / 1000,
+    ]));
+
+    fireEvent.click(screen.getByRole('button', { name: '查看本单结果' }));
+    await waitFor(() => {
+      const points = markerPoints() as Array<{ key: string; kind: string; tradeId: string }>;
+      expect(points).toHaveLength(2);
+      expect(points.map((point) => point.key).sort()).toEqual(['fill-2#close', 'position-2#open']);
+    });
+    expect(screen.getByLabelText('显示全部开平仓标记')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('显示全部开平仓标记'));
+    await waitFor(() => expect(markerPoints()).toHaveLength(6));
+
+    // 每次从开仓前视图进入结果都重新应用本单过滤，不继承上一次的全部标记选择。
+    fireEvent.click(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看本单结果' }));
+    await waitFor(() => expect(markerPoints()).toHaveLength(2));
+
+    // 同一单切周期保留结果过滤；15m 下本单开/平点共同锚到 10:00 蜡烛。
+    fireEvent.click(screen.getByRole('button', { name: '15m' }));
+    await waitFor(() => expect(lastSetDataRealTimes()).toEqual([
+      Date.parse('2024-05-21T09:45:00+08:00') / 1000,
+      Date.parse('2024-05-21T10:00:00+08:00') / 1000,
+    ]));
+    await waitFor(() => {
+      const points = markerPoints() as Array<{ key: string }>;
+      expect(points.map((point) => point.key).sort()).toEqual(['fill-2#close', 'position-2#open']);
+    });
+    expect(screen.getByLabelText('显示全部开平仓标记')).toBeInTheDocument();
   });
 
   it('disables shiftVisibleRangeOnNewBar on the Free Replay chart (11/03 focus drag drift fix)', async () => {
@@ -2303,14 +2401,16 @@ describe('App Free Replay', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '上一根 K 线' })).toBeEnabled());
   });
 
-  // 11/03 R2：焦点单「开仓点前」视图 —— 剪刀按钮隐藏开仓点之后的 K 线（严格
-  // 小于 positionOpenTime：同周期成交时开仓点 candle 完成于 10:00，其下一根
-  // 恰从 10:00 开档），开启瞬间把开仓 candle 锚到右缘（右畱10根），再点恢复。
+  // 11/03 R2 + 12/11：焦点单「开仓点前」视图 —— 剪刀严格隐藏开仓点后的 K 线
+  //（同周期成交时开仓点 candle 完成于 10:00，其下一根恰从 10:00 开档）。
+  // 两个开关方向都不重定位；恢复按钮为「查看本单结果」。
   it('hides candles after the focused order open point and restores them', async () => {
     let initialFetchCount = 0;
+    const candleRequests: string[] = [];
     const focusWindow = ['09:45', '09:50', '09:55', '10:00', '10:05', '10:10'].map((clock) => makeCandle(`2024-05-21T${clock}:00+08:00`));
     stubFreeReplayFetch({
       onCandles: (url) => {
+        candleRequests.push(url);
         const mode = new URL(`http://localhost${url}`).searchParams.get('mode');
         if (mode === 'initial') {
           initialFetchCount += 1;
@@ -2334,6 +2434,26 @@ describe('App Free Replay', () => {
       Date.parse('2024-05-21T10:00:00+08:00') / 1000,
     ]));
 
+    await waitFor(() => expect(chartMocks.setVisibleRange).toHaveBeenCalledWith({
+      from: Date.parse('2024-05-21T10:00:00+08:00') / 1000 - 150 * 300,
+      to: Date.parse('2024-05-21T10:00:00+08:00') / 1000 + 150 * 300,
+    }));
+    const timelineBeforeToggle = lastSetDataTimes();
+    chartMocks.setVisibleRange.mockClear();
+    chartMocks.setVisibleLogicalRange.mockClear();
+    const restoredTimeRange = { from: 1000, to: 2000 };
+    const pagingBaseline = candleRequests.filter((url) => /mode=(earlier|later)/.test(url)).length;
+    const emitEdgeRangeDuringSetData = () => {
+      // 模拟真实 LWC：full setData 期间同步发范围通知。若 suppress 设晚了，
+      // barsBefore=5 会立即触发 earlier，随后前插再次移动视口。
+      chartMocks.barsInLogicalRange.mockReturnValue({ barsBefore: 5, barsAfter: 100 });
+      chartMocks.setData.mockImplementationOnce(() => {
+        const handler = chartMocks.subscribeVisibleLogicalRangeChange.mock.calls.at(-1)?.[0];
+        handler?.({ from: 0, to: 160 });
+      });
+    };
+
+    emitEdgeRangeDuringSetData();
     fireEvent.click(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' }));
 
     // 开仓完成于 10:00 → 截止开仓 candle（09:55，含）；10:00 及之后是未来。
@@ -2342,20 +2462,30 @@ describe('App Free Replay', () => {
       Date.parse('2024-05-21T09:50:00+08:00') / 1000,
       Date.parse('2024-05-21T09:55:00+08:00') / 1000,
     ]));
-    // 开启瞬间：开仓 candle 贴右缘右畱 10 根缓冲（与回光标同款锚定形状）。
-    const entrySec = Date.parse('2024-05-21T09:55:00+08:00') / 1000;
-    await waitFor(() => expect(chartMocks.setVisibleRange).toHaveBeenCalledWith({
-      from: entrySec - 150 * 300,
-      to: entrySec + 10 * 300,
-    }));
+    // 真实 OHLC 收缩但完整时间轴不变；setData 后恢复点击前时间范围，且范围
+    // 通知不得再触发 earlier/later。
+    expect(lastSetDataTimes()).toEqual(timelineBeforeToggle);
+    expect((markerPoints() as Array<{ kind: string }>).map((point) => point.kind)).toEqual(['open']);
+    expect(chartMocks.setVisibleRange).toHaveBeenCalledTimes(1);
+    expect(chartMocks.setVisibleRange).toHaveBeenCalledWith(restoredTimeRange);
+    expect(chartMocks.setVisibleLogicalRange).not.toHaveBeenCalled();
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(candleRequests.filter((url) => /mode=(earlier|later)/.test(url))).toHaveLength(pagingBaseline);
 
-    fireEvent.click(screen.getByRole('button', { name: '显示开仓点后的 K 线' }));
+    emitEdgeRangeDuringSetData();
+    fireEvent.click(screen.getByRole('button', { name: '查看本单结果' }));
     await waitFor(() => expect(lastSetDataRealTimes()).toEqual([
       Date.parse('2024-05-21T09:45:00+08:00') / 1000,
       Date.parse('2024-05-21T09:50:00+08:00') / 1000,
       Date.parse('2024-05-21T09:55:00+08:00') / 1000,
       Date.parse('2024-05-21T10:00:00+08:00') / 1000,
     ]));
+    expect(lastSetDataTimes()).toEqual(timelineBeforeToggle);
+    expect(chartMocks.setVisibleRange).toHaveBeenCalledTimes(2);
+    expect(chartMocks.setVisibleRange).toHaveBeenLastCalledWith(restoredTimeRange);
+    expect(chartMocks.setVisibleLogicalRange).not.toHaveBeenCalled();
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(candleRequests.filter((url) => /mode=(earlier|later)/.test(url))).toHaveLength(pagingBaseline);
   });
 
   it('keeps the focused order and pre-entry view across active timeframe switches', async () => {
@@ -2407,7 +2537,7 @@ describe('App Free Replay', () => {
       Date.parse('2024-05-21T09:45:00+08:00') / 1000,
     ]));
     expect(row.className).toContain('active');
-    expect(screen.getByRole('button', { name: '显示开仓点后的 K 线' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '查看本单结果' })).toHaveAttribute('aria-pressed', 'true');
     expect(chartMocks.setVisibleRange).toHaveBeenCalledWith({
       from: openSec - 150 * 900,
       to: openSec + 150 * 900,
@@ -2419,7 +2549,7 @@ describe('App Free Replay', () => {
       Date.parse('2024-05-21T09:55:00+08:00') / 1000,
     ]));
     expect(row.className).toContain('active');
-    expect(screen.getByRole('button', { name: '显示开仓点后的 K 线' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '查看本单结果' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   // 11/03 R2：隐藏态右缘翻页闸 —— 揭示边界换轨到开仓点后，焦点窗口右缘
@@ -2600,7 +2730,7 @@ describe('App Free Replay', () => {
     //（10:25/10:30 在揭示边界外被滤）；未修复时按钮是「显示…」且数据只剩 [10:05,10:10,10:15]。
     fireEvent.click(screen.getByRole('button', { name: /开 05-21 10:20/ }));
     expect(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '显示开仓点后的 K 线' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '查看本单结果' })).not.toBeInTheDocument();
     await waitFor(() => expect(lastSetDataRealTimes()).toEqual(['10:05', '10:10', '10:15', '10:20']
       .map((clock) => Date.parse(`2024-05-21T${clock}:00+08:00`) / 1000)));
   });
@@ -2633,7 +2763,7 @@ describe('App Free Replay', () => {
 
     // 同单重复点击（token 递增重定位）：剪刀态保留，重取窗后仍按开仓点截断。
     fireEvent.click(screen.getByRole('button', { name: /开 05-21 10:00/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: '显示开仓点后的 K 线' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '查看本单结果' })).toBeInTheDocument());
     await waitFor(() => expect(lastSetDataRealTimes()).toEqual(['09:45', '09:50', '09:55']
       .map((clock) => Date.parse(`2024-05-21T${clock}:00+08:00`) / 1000)));
   });
@@ -2919,7 +3049,7 @@ describe('App Free Replay', () => {
     fireEvent.click(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' }));
     await waitFor(() => expect(lastSetDataRealTimes()).toEqual(['07:40', '07:45', '07:50', '07:55']
       .map((clock) => Date.parse(`2024-05-21T${clock}:00+08:00`) / 1000)));
-    expect(screen.getByRole('button', { name: '显示开仓点后的 K 线' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '查看本单结果' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   // 10/30：开平仓提交/点持仓行后视口跳回光标（光标锚定，与初始同款），
@@ -3382,7 +3512,7 @@ describe('App Free Replay', () => {
       to: openSec + 150 * 900,
     }));
     expect(row.className).toContain('active');
-    expect(screen.getByRole('button', { name: '显示开仓点后的 K 线' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '查看本单结果' })).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(lastSetDataRealTimes()).toEqual([
       Date.parse('2024-05-21T09:45:00+08:00') / 1000,
     ]));
@@ -3579,6 +3709,13 @@ function laterRequests(): string[] {
   return fetchMock.mock.calls
     .map(([url]) => String(url))
     .filter((url) => url.includes('/api/candles') && url.includes('mode=later'));
+}
+
+/** 最后一次 series.setData 的完整时间轴（含空白占位；视口稳定性断言用）。 */
+function lastSetDataTimes(): number[] {
+  const calls = chartMocks.setData.mock.calls;
+  const data = (calls.at(-1)?.[0] ?? []) as Array<{ time: number | string }>;
+  return data.map((item) => Number(item.time));
 }
 
 /** 最后一次 series.setData 载荷里的真实蜡烛时间（秒；过滤两端各 200 根补白）。 */
