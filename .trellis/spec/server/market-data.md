@@ -72,6 +72,12 @@ Coverage is in `tests/candlestick-cache.test.ts`.
 
 Coverage is in `tests/binance-candles.test.ts`.
 
+## Visual Analysis Candle Windows (12/12)
+
+`src/server/visual-candle-window.ts` is a separate strict reader for AI visual analysis. It receives the three existing `CandleSource` instances directly from `app-plugin.ts`; it NEVER uses `/api/candles?source=binance`, the personal-review Binance→OKX chain, symbol translation or any other cross-source fallback. `source + native instrument + timeframe + bars + anchor` remains bound through reading, rendering, persistence and Agent metadata.
+
+Only `1D`, `4H`, `1H`, `15m` are supported. `bars` is ANY integer 1–500, not an enum. Every candidate must satisfy BOTH `timestamp < anchor` and `timestamp + timeframeMs(timeframe) <= anchor`, including the bar containing a historical anchor and a live forming bar. OKX/Binance pages walk strictly backwards in ≤90-bar requests; Bitget alone opts into its existing `allowPaging` semantics. Repeated/non-advancing pages, missing newest completed bars and internal holes fail explicitly. Short genuine history returns actual bars plus `insufficient_history`; no future row, other venue or invented flat candle fills a gap. Existing Coin Scan and review paging defaults are unchanged.
+
 ## Personal Review Candle Source: Binance + OKX fallback (09/17)
 
 The「个人交割单复盘」review mode (trades synced from Bitget) requests `source=binance` on `/api/candles`. Bitget/OKX symbol → Binance symbol is NOT a pure string transform — the exchange renames and delists contracts — so the request runs through an ordered candidate CHAIN in `src/server/review-candle-source.ts` (`fetchReviewCandles`, built on `resolveCandleChain` in `src/domain/instrument-symbol.ts`):

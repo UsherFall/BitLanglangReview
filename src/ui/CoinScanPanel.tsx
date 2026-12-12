@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_COARSE_PARAMS, scanTimeframes, type LevelWatchResponse, type ScanResponse, type ScanRow, type CoarseSummary } from '../domain/coin-scan';
 import type { LevelAlert, LevelAlertState } from '../domain/level-alert';
 import type { ReviewTimeframe } from '../domain/trade';
-import type { MarketHeatResult } from '../domain/market-heat';
+import type { HeatScanPayload, MarketHeatResult } from '../domain/market-heat';
 import {
   COARSE_POS_RANGE_FLOOR,
   DEFAULT_MARKET_DATA_SOURCE,
@@ -22,7 +22,7 @@ export type ScanResult =
   | { method: 'shrink'; data: ScanResponse }
   | { method: 'watch'; data: LevelWatchResponse }
   | { method: 'box'; data: BoxBraceScanResponse }
-  | { method: 'heat'; data: MarketHeatResult; anchorLabel: string };
+  | { method: 'heat'; data: HeatScanPayload; anchorLabel: string };
 
 export type CoinScanPanelProps = {
   /** 当前子模块 (加密 / 股票); 由 App 持有, 与结果面板共享。 */
@@ -179,7 +179,7 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
       const payload = (await response.json()) as (ScanResponse | LevelWatchResponse | MarketHeatResult) & { error?: string };
       if (!response.ok) throw new Error(payload.error || '扫描失败');
       if (method === 'heat') {
-        const heat = payload as MarketHeatResult;
+        const heat = payload as HeatScanPayload;
         setScanWarnings(heat.warnings ?? []);
         onScanned({ method: 'heat', data: heat, anchorLabel: anchorScanLabel(anchorEpoch) });
       } else if (method === 'watch') {

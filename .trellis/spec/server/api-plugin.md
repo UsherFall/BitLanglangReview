@@ -13,8 +13,9 @@
 | 8–9 | `registerFreeReplaySessionRoutes` — sessions + Paper Round Library | `free-replay-routes.ts` |
 | 10–12 | `registerScanRoutes` — scan/config, scan, market-heat | `scan-routes.ts` |
 | 13–15 | `registerBitgetRoutes` — config, sync, trades | `bitget-routes.ts` |
+| 16 | `registerVisualAnalysisRoutes` — visual run create/read/cancel/image | `visual-analysis-routes.ts` |
 
-Preserve this exact registration order. `/api/scan/config` MUST precede `/api/scan` because Connect matches prefixes. Split Replay/chart registration exists to preserve the old interleaving, not to create a second Router.
+Preserve this exact registration order. Visual analysis is appended after every existing workflow; its run service, Store, strict Candle Reader, Chromium Renderer and Pi Runner are constructed explicitly in the root, and server shutdown disposes them. `/api/scan/config` MUST precede `/api/scan` because Connect matches prefixes. Split Replay/chart registration exists to preserve the old interleaving, not to create a second Router.
 
 `route-support.ts` owns only `send`, `readBody`, `toQueueOptions` and `tagPayload`. Dependencies enter each registration as an explicit object; Bitget key functions and sync-service creation are Adapters injected by the root so route tests never touch real keys or construct a network client.
 
@@ -30,7 +31,11 @@ Current routes:
 - `GET /api/paper/rounds` (11/04) is the 模拟单库: every CLOSED **Paper Round** across all replay sessions, merged with its saved review. Query filters: `tag`, `starred=yes|no`, `session={instrument}:{startTime}`. Answers `{ rounds, sessions, reviews, tags, tagCounts }` — `sessions` is the sessions that actually hold closed rounds (the 来源会话 dropdown, computed BEFORE filtering so narrowing never empties it), `reviews` is EVERY `paper:`-scoped review including open-round ones (the client rehydrates in-replay 单子 rows from it), and `tags`/`tagCounts` are the `paper` module scope. Round market data is derived per request by `buildPaperRoundLibrary` (`src/server/paper-rounds.ts`) from `free_replay_sessions.paper_trading_json`; only the annotations touch SQLite.
 - `POST /api/reviews` with `module: 'paper'` saves a **Paper Round** annotation, answering the same `{ review, tags, tagCounts }` shape scoped to the `paper:` prefix; `POST /api/tags/rename` and `/api/tags/delete` also accept `module: 'paper'` and rewrite paper rows through the same global tag rename/delete.
 - `GET /api/candles` returns initial, earlier, or later candlesticks. An optional `source=okx|binance` query selects the exchange (default `okx`). `binance` is the personal review path: it runs the Binance-then-OKX candidate chain of `src/server/review-candle-source.ts` (see `market-data.md`), so a symbol Binance renamed or delisted still charts from OKX; when no source has data the route answers `502 { error }` with each source's reason. An instrument that is not a `*-USDT-SWAP` symbol returns `{ candles: [] }`.
-- `GET /api/scan` runs a instrument scan (选品). V1 supports only `method=shrink`; full contract in `coin-scan.md`.
+- `GET /api/scan` runs a instrument scan (选品). Full contract in `coin-scan.md`; `method=heat` additionally echoes the resolved `source + anchor` used to freeze a later Visual Analysis Run.
+- `POST /api/visual-analysis/runs` validates and freezes a same-source observation pool, preflights the explicitly configured image-capable/authenticated model, and answers 202; another active run answers 409.
+- `GET /api/visual-analysis/run?id=…` returns only the current public run/items/views/progress snapshot. Raw events, image base64, server image paths and authentication are not exposed.
+- `POST /api/visual-analysis/cancel` cancels by `runId`, preserving completed items and marking unstarted/current items explicitly.
+- `GET /api/visual-analysis/image?id=…` serves a registered PNG by `viewId` from the controlled visual-analysis image directory; unknown IDs and unsafe persisted paths answer 404.
 - `GET /api/market-heat?anchor=<epochMs>&instrument=<reviewSymbol>` computes the anchor-time market temperature for the review pool (5-tier 温度 + stats + 涨跌榜 + skips). Full contract in `market-heat.md`.
 - `GET /api/drawings`, `POST /api/drawings`, and `DELETE /api/drawings` manage instrument-level Chart Drawings.
 

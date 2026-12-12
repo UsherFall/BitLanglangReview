@@ -1,6 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import type { HeatRow, MarketHeatResult } from '../domain/market-heat';
 import { shortInstrument } from '../domain/instrument-symbol';
+import { isMarketDataSource } from '../domain/scan-scope';
+import {
+  DEFAULT_VISUAL_ANALYSIS_HEAT_LIMIT,
+  selectVisualAnalysisHeatRows,
+  VISUAL_ANALYSIS_HEAT_LIMITS,
+  type CreateVisualAnalysisRunInput,
+  type VisualAnalysisHeatLimit,
+} from '../domain/visual-analysis';
 import { formatSigned, formatVolume, MarketHeatView } from './market-heat-view';
 
 const COLLAPSED_ROW_COUNT = 20;
@@ -39,15 +47,32 @@ function recency(row: HeatRow) {
 }
 
 /** 选品「热度」：市场温度摘要 + 活跃度工作清单。活跃度只安排看图顺序。 */
-export function HeatScanResults({ result, label, onOpenChart }: {
+export function HeatScanResults({
+  result,
+  label,
+  onOpenChart,
+  onStartVisualAnalysis,
+  visualAnalysisStarting = false,
+  visualAnalysisActive = false,
+  visualAnalysisStartError,
+  visualAnalysisPanel,
+}: {
   result: MarketHeatResult;
   label: string;
   onOpenChart?: (instrument: string) => void;
+  onStartVisualAnalysis?: (input: CreateVisualAnalysisRunInput) => Promise<void>;
+  visualAnalysisStarting?: boolean;
+  visualAnalysisActive?: boolean;
+  visualAnalysisStartError?: string | null;
+  visualAnalysisPanel?: ReactNode;
 }) {
   const hasActivity = result.activityCandidates !== undefined;
   const [sortMode, setSortMode] = useState<ActivitySort>('activity');
   const [filter, setFilter] = useState<ActivityFilter>('all');
   const [showAllRows, setShowAllRows] = useState(false);
+  const [heatLimit, setHeatLimit] = useState<VisualAnalysisHeatLimit>(DEFAULT_VISUAL_ANALYSIS_HEAT_LIMIT);
+  const [localVisualAnalysisError, setLocalVisualAnalysisError] = useState<string | null>(null);
+  const startPendingRef = useRef(false);
   const candidates = result.activityCandidates ?? [];
   const filteredRows = sortActivityRows(candidates.filter((row) => filterActivityRow(row, filter)), sortMode);
   const visibleRows = showAllRows ? filteredRows : filteredRows.slice(0, COLLAPSED_ROW_COUNT);
@@ -57,6 +82,29 @@ export function HeatScanResults({ result, label, onOpenChart }: {
   function changeFilter(next: ActivityFilter) {
     setFilter(next);
     setShowAllRows(false);
+  }
+
+  async function startVisualAnalysis() {
+    if (!onStartVisualAnalysis || startPendingRef.current || visualAnalysisStarting || visualAnalysisActive) return;
+    if (!('source' in result) || !isMarketDataSource(result.source)
+      || !('anchor' in result) || typeof result.anchor !== 'number' || !Number.isFinite(result.anchor) || result.anchor <= 0) {
+      setLocalVisualAnalysisError('热度结果缺少服务端 source/anchor，请重新扫描后再试');
+      return;
+    }
+    startPendingRef.current = true;
+    setLocalVisualAnalysisError(null);
+    try {
+      await onStartVisualAnalysis({
+        source: result.source,
+        anchor: result.anchor,
+        heatLimit,
+        heatRows: selectVisualAnalysisHeatRows(filteredRows, heatLimit),
+      });
+    } catch (error) {
+      setLocalVisualAnalysisError(error instanceof Error ? error.message : '创建 AI 行情分析失败');
+    } finally {
+      startPendingRef.current = false;
+    }
   }
 
   return (
@@ -70,6 +118,35 @@ export function HeatScanResults({ result, label, onOpenChart }: {
       <section className="market-heat-panel heat-scan-results">
         <div className="market-heat-body">
           <MarketHeatView result={result} layout="columns" showBoards={!hasActivity} />
+          {onStartVisualAnalysis && (
+            <section className="visual-analysis-entry" aria-label="创建 AI 行情分析">
+              <label>
+                热度前
+                <select
+                  aria-label="AI 热度品种数"
+                  value={heatLimit}
+                  onChange={(event) => setHeatLimit(Number(event.target.value) as VisualAnalysisHeatLimit)}
+                >
+                  {VISUAL_ANALYSIS_HEAT_LIMITS.map((limit) => <option key={limit} value={limit}>{limit}</option>)}
+                </select>
+                个
+              </label>
+              <button
+                type="button"
+                className="visual-analysis-start"
+                disabled={visualAnalysisStarting || visualAnalysisActive}
+                title={visualAnalysisActive ? '已有 AI 行情分析运行中' : '按当前筛选与排序创建一次分析'}
+                onClick={() => void startVisualAnalysis()}
+              >
+                {visualAnalysisStarting ? '创建中…' : 'AI 行情分析'}
+              </button>
+              <span>{visualAnalysisActive ? '已有任务运行中；可展开下方当前任务查看。' : '使用当前筛选 + 排序结果；“显示更多”不影响选取，基础资产另计。'}</span>
+            </section>
+          )}
+          {(localVisualAnalysisError || visualAnalysisStartError) && (
+            <p className="visual-analysis-error" role="alert">创建失败：{localVisualAnalysisError ?? visualAnalysisStartError}</p>
+          )}
+          {visualAnalysisPanel && <div className="visual-analysis-panel-slot">{visualAnalysisPanel}</div>}
           {hasActivity && (
             <section className="heat-activity-section" aria-label="活跃度候选">
               <div className="heat-activity-heading">

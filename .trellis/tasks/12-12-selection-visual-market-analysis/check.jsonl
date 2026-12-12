@@ -1,0 +1,9 @@
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"检查新 UI 测试、完整测试基线和必要人工验证，识别既有 jest-dom 配置问题。"}
+{"file":".trellis/spec/domain/shared-contracts.md","reason":"检查共享类型、时间单位、timeframeMs 和 mergeCandles 是否单一来源。"}
+{"file":".trellis/spec/server/api-plugin.md","reason":"检查路由顺序、参数校验、错误码、依赖注入与无真实服务 route 测试。"}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"检查 SQLite/文件持久化、路径安全和敏感信息不落盘。"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"逐层核对热度快照→观察池→K 线→PNG→Agent→结构化结果→前端。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/repository-integration-contract.md","reason":"用精简契约检查大规范中的关键接入约束，并按索引回读权威章节。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/pi-sdk-feasibility.md","reason":"核查真实图片输入、工具白名单、session 释放、结构化保存与 smoke 证据。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/chart-export-and-candle-window.md","reason":"核查历史锚点未完成 K 线泄露、分页、固定渲染协议与原始图片审计。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/base-asset-source-probes.md","reason":"核查基础资产映射和来源不可用处理，禁止名称猜测及跨源 fallback。"}

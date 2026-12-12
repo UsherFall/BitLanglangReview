@@ -31,10 +31,16 @@ import { registerFreeReplayInstrumentRoutes, registerFreeReplaySessionRoutes } f
 import { MarketHeatService } from './market-heat-service';
 import { OkxInstrumentService } from './okx-instrument-service';
 import { OkxTickerSource } from './okx-tickers';
+import { PiVisualAgentRunner } from './pi-visual-agent';
 import { ReviewStore } from './review-store';
 import { registerReviewRoutes } from './review-routes';
 import { registerScanRoutes } from './scan-routes';
 import { loadTradesFromWorkbook } from './trade-import';
+import { VisualAnalysisRunService } from './visual-analysis-service';
+import { VisualAnalysisStore } from './visual-analysis-store';
+import { registerVisualAnalysisRoutes } from './visual-analysis-routes';
+import { VisualCandleWindowReader } from './visual-candle-window';
+import { VisualChartRenderer } from './visual-chart-renderer';
 import { binanceRateGate, bitgetMarketRateGate, type RateGate } from './http';
 import type { CandleSource, TickerSource } from './market-data';
 
@@ -46,8 +52,15 @@ export type TradingReviewApiPluginOptions = {
 };
 
 export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = {}): Plugin {
+  let visualAnalysisService: VisualAnalysisRunService | undefined;
   return {
     name: 'trading-review-api',
+    async closeBundle() {
+      // Vite awaits closeBundle during server.close(). The direct httpServer
+      // listener below covers callers that close only the listening socket.
+      await visualAnalysisService?.dispose();
+      visualAnalysisService = undefined;
+    },
     configureServer(server) {
       fs.mkdirSync(resolveDataPath(), { recursive: true });
       const trades = loadTradesFromWorkbook(workbookPath);
@@ -130,6 +143,27 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
         createSyncService: (keys) => new BitgetSyncService(new BitgetClient(keys), bitgetPositionStore),
       };
       registerBitgetRoutes(server, bitgetDependencies);
+
+      // Visual analysis is deliberately appended after every existing route.
+      // Constructing the Renderer does not launch Chromium; its first render does.
+      const visualAnalysisStore = new VisualAnalysisStore(resolveDataPath('review.sqlite'));
+      const visualAnalysisRenderer = new VisualChartRenderer();
+      const visualAnalysisRunner = new PiVisualAgentRunner({ cwd: process.cwd() });
+      const visualCandleReader = new VisualCandleWindowReader({
+        binance: binanceCandleSource,
+        okx: candleService,
+        bitget: bitgetCandleSource,
+      });
+      visualAnalysisService = new VisualAnalysisRunService({
+        store: visualAnalysisStore,
+        candleReader: visualCandleReader,
+        renderer: visualAnalysisRenderer,
+        runner: visualAnalysisRunner,
+      });
+      registerVisualAnalysisRoutes(server, { service: visualAnalysisService });
+      server.httpServer?.once('close', () => {
+        void visualAnalysisService?.dispose();
+      });
     },
   };
 }

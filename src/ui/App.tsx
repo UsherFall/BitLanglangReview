@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Candlestick, CandleSourceId } from '../domain/candlestick';
 import type { ScanResponse } from '../domain/coin-scan';
 import { DEFAULT_MARKET_DATA_SOURCE, type MarketDataSource, type ScanScope } from '../domain/scan-scope';
+import type { CreateVisualAnalysisRunInput } from '../domain/visual-analysis';
 import type { ChartDrawing, ChartPoint } from '../domain/drawing';
 import type { TradeReview } from '../domain/review';
 import type { ReviewedTrade, ReviewQueueOptions, SortField, TradeResponse } from '../domain/review-queue';
@@ -23,6 +24,8 @@ import { CoinScanPanel, CoinScanResults, type ScanResult } from './CoinScanPanel
 import { nextMagnetMode, type MagnetMode } from './drawing-snap';
 import { useChartDrawings } from './chart-drawing';
 import { HeatScanResults } from './HeatScanResults';
+import { VisualAnalysisPanel } from './VisualAnalysisPanel';
+import { createVisualAnalysisRun, isVisualAnalysisRunActive } from './visual-analysis-api';
 import { BoxScanResults } from './BoxScanResults';
 import { BitgetControlBar } from './BitgetControlBar';
 import { FreeReplayPanel } from './FreeReplayPanel';
@@ -224,6 +227,28 @@ export function App() {
     setDrawTimeframe('1D');
     setDrawTarget(instrument);
   }
+
+  function updateVisualAnalysisActive(active: boolean) {
+    visualAnalysisActiveRef.current = active;
+    setVisualAnalysisActive(active);
+  }
+
+  async function startVisualAnalysis(input: CreateVisualAnalysisRunInput): Promise<void> {
+    if (visualAnalysisStartingRef.current || visualAnalysisActiveRef.current) return;
+    visualAnalysisStartingRef.current = true;
+    setVisualAnalysisStarting(true);
+    setVisualAnalysisStartError(null);
+    try {
+      const response = await createVisualAnalysisRun(input);
+      setVisualAnalysisRunId(response.runId);
+      updateVisualAnalysisActive(isVisualAnalysisRunActive(response.run.status));
+    } catch (error) {
+      setVisualAnalysisStartError(error instanceof Error ? error.message : '创建 AI 行情分析失败');
+    } finally {
+      visualAnalysisStartingRef.current = false;
+      setVisualAnalysisStarting(false);
+    }
+  }
   const [sidebarConfig, setSidebarConfig] = useState<SidebarConfig>(() => loadSidebarConfig());
   const [freeReplayCandles, setFreeReplayCandles] = useState<Candlestick[]>([]);
   /**
@@ -248,6 +273,14 @@ export function App() {
   // retries the future fetch instead of ignoring the click silently.
   const [futureRetryToken, setFutureRetryToken] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  // The server owns execution. App keeps only the current id and entry rails so
+  // leaving 选品 never cancels, clears, or reconstructs the background run.
+  const [visualAnalysisRunId, setVisualAnalysisRunId] = useState<string | null>(null);
+  const [visualAnalysisStarting, setVisualAnalysisStarting] = useState(false);
+  const [visualAnalysisActive, setVisualAnalysisActive] = useState(false);
+  const [visualAnalysisStartError, setVisualAnalysisStartError] = useState<string | null>(null);
+  const visualAnalysisStartingRef = useRef(false);
+  const visualAnalysisActiveRef = useRef(false);
   // 选品 sub-module (加密 / 股票). Held here so the parameter panel and the result
   // panel always describe the same scan; switching clears the stale result.
   const [scanScope, setScanScope] = useState<ScanScope>('crypto');
@@ -946,7 +979,18 @@ export function App() {
         ) : reviewMode === 'scan' ? (
           <>
             {scanResult && scanResult.method === 'heat' ? (
-              <HeatScanResults result={scanResult.data} label={scanResult.anchorLabel} onOpenChart={openLevelDrawer} />
+              <HeatScanResults
+                result={scanResult.data}
+                label={scanResult.anchorLabel}
+                onOpenChart={openLevelDrawer}
+                onStartVisualAnalysis={startVisualAnalysis}
+                visualAnalysisStarting={visualAnalysisStarting}
+                visualAnalysisActive={visualAnalysisActive}
+                visualAnalysisStartError={visualAnalysisStartError}
+                visualAnalysisPanel={visualAnalysisRunId ? (
+                  <VisualAnalysisPanel runId={visualAnalysisRunId} onActiveChange={updateVisualAnalysisActive} />
+                ) : null}
+              />
             ) : scanResult && scanResult.method === 'box' ? (
               <BoxScanResults result={scanResult.data} />
             ) : (

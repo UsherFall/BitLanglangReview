@@ -1,0 +1,12 @@
+{"file":".trellis/spec/domain/shared-contracts.md","reason":"新增领域/API 类型、毫秒时间戳、timeframeMs 与 mergeCandles 复用约束。"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"App 当前 runId、面板轮询与 SQLite 持久化的状态归属。"}
+{"file":".trellis/spec/frontend/directory-structure.md","reason":"新 UI 组件、纯 helper 与专用渲染入口的文件边界和命名。"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"UI 测试、现有 jest-dom 基线缺口、手工验证与禁止模式。"}
+{"file":".trellis/spec/server/api-plugin.md","reason":"Connect 路由注册顺序、请求校验、依赖注入和 route 测试方式。"}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"新增 SQLite store、data/review.sqlite、WAL 与敏感信息边界。"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"复用 timeframe、merge、CandleSource 与 chart helper，避免第二套规则。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/repository-integration-contract.md","reason":"精简接入契约与权威规范索引；覆盖大规范自动注入可能截断的热度、路由、来源、图表和测试约束。"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"跨 UI、API、SQLite、K 线和模型输入的时间/契约/测试检查。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/pi-sdk-feasibility.md","reason":"Pi SDK 的自定义工具、图片结果、资源隔离、结构化结束与真实 smoke 要求。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/chart-export-and-candle-window.md","reason":"无未来历史窗口、长窗口分页、无头裸 K 渲染和 PNG 元数据协议。"}
+{"file":".trellis/tasks/12-12-selection-visual-market-analysis/research/base-asset-source-probes.md","reason":"BTC/黄金/纳指的同源初始映射及防止 SPX 名称误映射。"}

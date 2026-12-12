@@ -50,7 +50,9 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
         return send(res, 400, { error: 'Invalid scan parameters' });
       }
       try {
-        send(res, 200, await marketHeatServices[source].computeHeat({ anchor: anchor ?? Date.now() }));
+        const resolvedAnchor = anchor ?? Date.now();
+        const result = await marketHeatServices[source].computeHeat({ anchor: resolvedAnchor });
+        send(res, 200, { ...result, source, anchor: resolvedAnchor });
       } catch (error) {
         send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
       }

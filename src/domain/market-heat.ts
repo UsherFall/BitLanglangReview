@@ -1,3 +1,5 @@
+import type { MarketDataSource } from './scan-scope';
+
 /**
  * Market temperature (市场热度): decides whether the market at a review anchor
  * was hot or cold by aggregating the 24h change distribution of the selected
@@ -88,6 +90,12 @@ export type MarketHeatResult = {
   skipped: MarketHeatSkips;
   /** Rate-limit backoff warnings surfaced during computation (Binance 429). */
   warnings: string[];
+};
+
+/** Coin-scan heat only: freeze the exact request context for later visual analysis. */
+export type HeatScanPayload = MarketHeatResult & {
+  source: MarketDataSource;
+  anchor: number;
 };
 
 /**

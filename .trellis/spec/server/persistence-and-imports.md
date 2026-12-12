@@ -69,6 +69,14 @@ create table if not exists bitget_positions (
 
 `src/server/candlestick-store.ts` is the local Candlestick Cache. It is not the authoritative market archive; OKX remains the Market Data Source. Cache keys must include Instrument, Review Timeframe, and timestamp.
 
+## Visual Analysis Store
+
+`src/server/visual-analysis-store.ts` shares `data/review.sqlite` and WAL but owns only `visual_analysis_runs`, `visual_analysis_items`, `visual_analysis_views` and `visual_analysis_events`; it does not alter review, drawing, replay, cache or Bitget tables. A partial unique index permits at most one `queued|running` run. Creating the run, its frozen items and initial `run_created` event is one transaction, so an audit-insert failure cannot leave an orphaned active row. Graceful cancellation/timeout/failure releases the slot; a hard process crash may still require cancelling the persisted active run by its known ID.
+
+PNGs live under `data/visual-analysis/<runId>/<viewId>.png`. The file and DB row are durable before the Agent receives `ImageContent`; SQLite stores only controlled relative paths. Reading resolves the registered path and rejects absolute paths, `..` escapes and null bytes. Public snapshots omit `imagePath`, raw model/event payloads and authentication. Credentials and server filesystem locations are redacted from public execution errors. `viewsUsed` is derived from successful PNG tool results, including failed agents that saw an image, but excludes persisted renders cancelled before return.
+
+Use `tests/visual-analysis-store.test.ts` for WAL/old-table isolation, active uniqueness and transactional creation, credential redaction, relative-path round trips and traversal/tamper rejection. Service tests own cancellation/timeout/late evidence and seen-vs-persisted view accounting.
+
 ## Source Workbook Import
 
 `src/server/trade-import.ts` is the only code that reads the Source Workbook. It uses `xlsx`, reads the named sheet when present and falls back to sheet index 1, converts rows into `Trade`, filters incomplete rows, and sorts by `entryTime`.

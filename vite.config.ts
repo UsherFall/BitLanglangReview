@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
 import { tradingReviewApiPlugin } from './src/server/app-plugin';
@@ -17,6 +18,14 @@ export default defineConfig(({ mode }) => {
   }
   return {
     plugins: [tradingReviewApiPlugin(), react()],
+    build: {
+      rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('./index.html', import.meta.url)),
+          'visual-analysis-chart': fileURLToPath(new URL('./visual-analysis-chart.html', import.meta.url)),
+        },
+      },
+    },
     server: {
       port: 5173,
       watch: {

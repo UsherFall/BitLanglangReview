@@ -263,6 +263,45 @@ describe('CoinScanPanel 行情源 (data source)', () => {
   });
 });
 
+describe('CoinScanPanel 热度上下文', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the server-returned source and actual anchor in ScanResult', async () => {
+    const anchor = Date.parse('2026-01-01T10:05');
+    const heatPayload = {
+      tier: 'neutral',
+      stats: {},
+      topGainers: [],
+      topLosers: [],
+      activityCandidates: [],
+      reviewCoin: null,
+      skipped: {},
+      warnings: [],
+      source: 'okx',
+      anchor,
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url.startsWith('/api/scan/config') ? { source: 'bitget' } : heatPayload,
+    })));
+    const { onScanned } = renderPanel('crypto');
+
+    fireEvent.change(methodSelect(), { target: { value: 'heat' } });
+    fireEvent.click(panelButton('OKX'));
+    fireEvent.change(document.querySelector('input[type="datetime-local"]')!, { target: { value: '2026-01-01T10:05' } });
+    fireEvent.click(screen.getByRole('button', { name: '扫描' }));
+
+    await waitFor(() => expect(onScanned).toHaveBeenCalled());
+    expect(onScanned).toHaveBeenCalledWith({
+      method: 'heat',
+      data: expect.objectContaining({ source: 'okx', anchor }),
+      anchorLabel: expect.stringContaining('锚点'),
+    });
+  });
+});
+
 describe('CoinScanPanel 标线监控 (10/21)', () => {
   beforeEach(() => {
     stubFetch();

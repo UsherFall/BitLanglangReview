@@ -198,6 +198,14 @@ The three review-detail floaters (其他币 `OtherCoinChart`, 龙头 `LeaderCoin
 - `MarketHeatView` takes `layout?: 'stack' | 'columns'` (default `'stack'`). `'stack'` is the floating review panel; `'columns'` wraps the 涨幅榜/跌幅榜 boards in `.market-heat-boards.columns` (two-column grid) for the wide embedded card. The board markup stays single-source.
 - The embedded card (`<section className="market-heat-panel heat-scan-results">`) MUST reset every floating-positioning property it inherits from `.market-heat-panel`: `position: static; width: auto; max-width: none; max-height: none; align-self: stretch`. Missing `max-width`/`align-self` silently caps the card at the floating panel's `420px` and bottom-aligns it inside the `minmax(360px, 1fr)` grid row instead of filling it.
 
+### Embedded Visual Analysis Run (12/12)
+
+`HeatScanResults` owns the AI entry's N selector (5 / 10 / 20, default 5) and submits `filteredRows.slice(0, N)` through `selectVisualAnalysisHeatRows`; this is the ALREADY filtered + sorted list, independent of `showAllRows`. `source + anchor` come only from the heat response, never the display label. The button has local and App-level re-entry guards, while the server remains the single-active-run authority.
+
+`VisualAnalysisPanel` is embedded in `.market-heat-body` through the ordinary block `.visual-analysis-panel-slot`, not as another `.workspace` grid child or floating overlay. It polls sequentially about once per second only while active, stops at terminal state, aborts/cleans up on unmount, and rejects stale run/cancel responses. Leaving and returning to 选品 preserves the App-owned current `runId` without cancelling the server run. Cancellation failures stay visible and resume polling.
+
+Cards retain per-timeframe up/down/range/unknown evidence rather than collapsing conflicts into one direction. Only `item.viewsUsed` drives the original-image buttons and seen count: a durable PNG cancelled before its tool return is not a model-observed view. The accessible dialog reopens `/api/visual-analysis/image?id=…` with source/instrument/window/anchor metadata, supports button/Escape/backdrop close and focus restoration, and never renders a server image path or confidence. Narrow layouts use one-column timeframe/metadata grids and keep the heat table in its own scroll region.
+
 ## Common Mistake: Extra top-level element steals the workspace grid row
 
 **Symptom**: A results view shows a huge vertical gap where a one-line hint should be, or the main table is squeezed.

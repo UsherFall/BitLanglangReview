@@ -48,6 +48,30 @@ describe('registerScanRoutes', () => {
     expect(deps.scanShrink.mock.calls.length).toBe(beforeInvalid);
   });
 
+  it('adds source + actual anchor only to the coin-scan heat response', async () => {
+    const deps = dependencies();
+    const { handlers } = captureRoutes((server) => registerScanRoutes(server, deps));
+
+    const historical = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&source=okx&anchor=123' });
+    expect(historical.status).toBe(200);
+    expect(historical.json).toMatchObject({ source: 'okx', anchor: 123, tier: 'neutral' });
+    expect(deps.computeHeat).toHaveBeenCalledWith({ anchor: 123 });
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(456);
+    try {
+      const current = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&source=bitget' });
+      expect(current.json).toMatchObject({ source: 'bitget', anchor: 456 });
+    } finally {
+      now.mockRestore();
+    }
+
+    const reviewHeat = await invokeRoute(handlers.get('/api/market-heat')!, { url: '/?instrument=BTCUSDT&anchor=789' });
+    expect(reviewHeat.status).toBe(200);
+    expect(reviewHeat.json.source).toBeUndefined();
+    expect(reviewHeat.json.anchor).toBeUndefined();
+    expect(reviewHeat.json.params).toEqual({ anchor: 789, reviewInstrument: 'BTCUSDT' });
+  });
+
   it('validates heat scope and market-heat required fields', async () => {
     const deps = dependencies();
     const { handlers } = captureRoutes((server) => registerScanRoutes(server, deps));
