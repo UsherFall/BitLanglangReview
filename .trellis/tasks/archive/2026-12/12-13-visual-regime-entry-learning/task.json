@@ -1,0 +1,28 @@
+{
+  "id": "visual-regime-entry-learning",
+  "name": "visual-regime-entry-learning",
+  "title": "视觉行情多级别结构识别与完美入场点学习",
+  "description": "基于回溯复盘中用户认可的入场点位构建无未来对照样本，优化视觉 Agent 提示词的多周期上涨、下跌、震荡识别与入场点分析。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "Fuzz",
+  "assignee": "Fuzz",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-13",
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "用户于 2026-12-13 要求停止于 planning 并归档；归档不表示验收完成。未修改产品代码，未运行模型质量对照。",
+  "meta": {
+    "closureReason": "stopped_in_planning_at_user_request"
+  }
+}
