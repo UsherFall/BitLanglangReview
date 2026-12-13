@@ -557,3 +557,36 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 25: 停止视觉入场学习规划并归档
+<!-- trellis-session: v=2 fp=5f97e87fe03356bf -->
+
+**Date**: 2026-12-13
+**Task**: 停止视觉入场学习规划并归档
+**Branch**: `feat/visual-agent-efficiency-tuning`
+
+### Summary
+
+按用户要求停止 visual-regime-entry-learning，保留规划研究并明确归档不代表验收完成；随后将当前功能分支合并到 master。
+
+### Main Changes
+
+- 确认 49 个已复盘 Round 的语料范围与 45 正 / 3 交易负 / 1 弱负角色，以及 positionOpenTime/positionOpenPrice 无未来 anchor 语义。
+- 归档 3 组代表样本研究说明与停止决策；Q3 及后续问题保持未决，未修改产品代码或提示词。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 本轮未运行产品测试：没有产品代码变更；既有功能代码的验证记录见上一归档任务。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 将 feat/visual-agent-efficiency-tuning 快进合并到 master，不推送远程。
