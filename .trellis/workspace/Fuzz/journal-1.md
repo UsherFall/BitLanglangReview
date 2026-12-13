@@ -534,3 +534,26 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 24: 视觉行情 Agent 并发与中文输出优化
+<!-- trellis-session: v=2 fp=071e569d2d04c503 -->
+
+**Date**: 2026-12-13
+**Task**: 视觉行情 Agent 并发与中文输出优化
+**Branch**: `feat/visual-agent-efficiency-tuning`
+
+### Summary
+
+完成固定 5 品种 worker、Runner v2 快速收束、动态预算、耗时指标、多活动项 UI、离线性能重放与简体中文输出。真实 medium/low 对照及中文 smoke 共 10 次受控调用；用户生产复核实现峰值 5、8/8 完成和中文摘要。修复取消后底层渲染等待、缓存预算和旧 dev server 路由未重启问题。视觉聚焦 150 tests、类型检查、构建和真实 Chromium UI smoke 通过；既有全量测试失败基线保持不变。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ce0247d` | feat(scan): 优化视觉行情分析并发与响应速度 |
+| `75c6258` | docs(task): 记录视觉行情效率优化与性能验证 |
+
+### Status
+
+[OK] **Completed**
