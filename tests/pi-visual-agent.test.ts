@@ -7,12 +7,14 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import type { VisualAnalysisTimeframe, VisualMarketAnalysisResult } from '../src/domain/visual-analysis';
 import {
+  SAVE_MARKET_ANALYSIS_PARAMETERS,
   createVisualAgentTools,
   GET_KLINE_CHART_PARAMETERS,
   PiVisualAgentRunner,
   redactSensitiveText,
   safeEvidenceValue,
   safeVisualAgentError,
+  VISUAL_AGENT_PROMPT_VERSION,
   VISUAL_AGENT_SYSTEM_PROMPT,
   VISUAL_AGENT_TOOL_NAMES,
   type PersistedVisualChart,
@@ -113,8 +115,26 @@ async function executeTool(
 ): Promise<AgentToolResult<any>> {
   const tool = tools.find((candidate) => candidate.name === name);
   if (!tool) throw new Error(`Missing tool ${name}`);
-  return tool.execute('mock-call', args as never, undefined, undefined, toolContext);
+  const normalizedArgs = name === 'get_kline_chart' && args && typeof args === 'object' && !Array.isArray(args)
+    && !Object.prototype.hasOwnProperty.call(args, 'question')
+    ? { ...args as Record<string, unknown>, question: 'What does this candlestick window show?' }
+    : args;
+  return tool.execute('mock-call', normalizedArgs as never, undefined, undefined, toolContext);
 }
+
+describe('visual Agent v2 Chinese prompt contract', () => {
+  it('requires Simplified Chinese audit questions and saved prose without translating regime enums', () => {
+    expect(VISUAL_AGENT_PROMPT_VERSION).toBe('visual-market-analysis-v2-speed-zh');
+    expect(VISUAL_AGENT_SYSTEM_PROMPT).toContain('Write every chart question in Simplified Chinese (简体中文), not English.');
+    expect(VISUAL_AGENT_SYSTEM_PROMPT).toContain(
+      'Write the summary and every per-timeframe evidence value in Simplified Chinese (简体中文), not English.',
+    );
+    expect(VISUAL_AGENT_SYSTEM_PROMPT).toContain('keep these structured enum values in English and never translate them');
+
+    const regimeSchema = SAVE_MARKET_ANALYSIS_PARAMETERS.properties.timeframeResults.items.properties.regime;
+    expect(regimeSchema.anyOf.map((option) => option.const)).toEqual(['up', 'down', 'range', 'unknown']);
+  });
+});
 
 describe('visual Agent credential redaction', () => {
   it('removes labelled, JSON, URL, and bearer credentials before results or evidence are written', () => {
@@ -155,9 +175,64 @@ describe('visual Agent tools', () => {
     expect(image).toMatchObject({ type: 'image', mimeType: 'image/png' });
     if (image.type === 'image') expect(Buffer.from(image.data, 'base64').subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
     const metadata = JSON.parse(result.content[0].type === 'text' ? result.content[0].text : '{}');
-    expect(metadata).toMatchObject({ source: 'binance', instrument: 'BTCUSDT', timeframe: '15m', requestedBars: bars });
-    expect(metadata.viewId).toBeTruthy();
+    expect(metadata).toMatchObject({
+      source: 'binance', instrument: 'BTCUSDT', timeframe: '15m', requestedBars: bars,
+      budget: { maxViews: 6, uniqueViewsUsed: 1, remainingViews: 5, maxChartCalls: 8, chartCallsUsed: 1, remainingChartCalls: 7 },
+    });
+    expect(result.details.budget).toEqual(metadata.budget);
     expect(renderChart).toHaveBeenCalledWith(expect.objectContaining({ source: 'binance', instrument: 'BTCUSDT', anchor: ANCHOR, bars }));
+    expect(renderChart.mock.calls[0][0]).not.toHaveProperty('question');
+  });
+
+  it('requires a trimmed 1-240 character audit question without forwarding it to the renderer', async () => {
+    expect(GET_KLINE_CHART_PARAMETERS.required).toContain('question');
+    const renderChart = vi.fn(async ({ viewId, timeframe, bars }: { viewId: string; timeframe: VisualAnalysisTimeframe; bars: number }) => (
+      chartFor(viewId, timeframe, bars)
+    ));
+    const { tools } = createVisualAgentTools(identity, renderChart, undefined, new AbortController().signal);
+    const tool = tools.find((candidate) => candidate.name === 'get_kline_chart')!;
+    const missing = await tool.execute('missing-question', { timeframe: '1D', bars: 17 } as never, undefined, undefined, toolContext);
+    expect(missing.isError).toBe(true);
+    expect(missing.details).toMatchObject({ code: 'invalid_arguments', budget: { chartCallsUsed: 1, remainingChartCalls: 7 } });
+
+    for (const [index, question] of ['', ' untrimmed', 'x'.repeat(241)].entries()) {
+      const result = await executeTool(tools, 'get_kline_chart', { timeframe: '1D', bars: 17, question });
+      expect(result.isError).toBe(true);
+      expect(result.details).toMatchObject({ code: 'invalid_arguments', budget: { chartCallsUsed: index + 2 } });
+      const text = result.content[0].type === 'text' ? result.content[0].text : '{}';
+      expect(JSON.parse(text).budget).toEqual(result.details.budget);
+    }
+    expect(renderChart).not.toHaveBeenCalled();
+
+    const valid = await executeTool(tools, 'get_kline_chart', { timeframe: '1D', bars: 17, question: 'Is the daily structure directional?' });
+    expect(valid.isError).toBeUndefined();
+    expect(renderChart).toHaveBeenCalledOnce();
+  });
+
+  it('returns stable budget error codes and identical budget details on chart failures', async () => {
+    const renderChart = vi.fn(async ({ viewId, timeframe, bars }: { viewId: string; timeframe: VisualAnalysisTimeframe; bars: number }) => (
+      chartFor(viewId, timeframe, bars)
+    ));
+    const { tools } = createVisualAgentTools(identity, renderChart, undefined, new AbortController().signal, () => undefined, { maxCalls: 1, maxViews: 1 });
+    await executeTool(tools, 'get_kline_chart', { timeframe: '1D', bars: 17 });
+    const rejected = await executeTool(tools, 'get_kline_chart', { timeframe: '4H', bars: 18 });
+    expect(rejected.details).toMatchObject({ code: 'chart_call_budget', budget: { chartCallsUsed: 2, remainingChartCalls: 0, uniqueViewsUsed: 1 } });
+    const rejectedText = rejected.content[0].type === 'text' ? rejected.content[0].text : '{}';
+    expect(JSON.parse(rejectedText)).toMatchObject({ code: 'chart_call_budget', budget: rejected.details.budget });
+
+    const failing = createVisualAgentTools(identity, async () => { throw new Error('offline fixture failure'); }, undefined, new AbortController().signal);
+    const failure = await executeTool(failing.tools, 'get_kline_chart', { timeframe: '1D', bars: 19 });
+    expect(failure.details).toMatchObject({ code: 'render_failed', budget: { chartCallsUsed: 1, uniqueViewsUsed: 0 } });
+    const failureText = failure.content[0].type === 'text' ? failure.content[0].text : '{}';
+    expect(JSON.parse(failureText)).toMatchObject({ code: 'render_failed', budget: failure.details.budget });
+
+    const controller = new AbortController();
+    const interrupted = createVisualAgentTools(identity, async () => {
+      controller.abort();
+      throw new Error('render interrupted by item cancellation');
+    }, undefined, controller.signal);
+    const cancelled = await executeTool(interrupted.tools, 'get_kline_chart', { timeframe: '1D', bars: 20 });
+    expect(cancelled.details).toMatchObject({ code: 'cancelled', budget: { chartCallsUsed: 1, uniqueViewsUsed: 0 } });
   });
 
   it('accepts a stable host-cached viewId on repeated windows without counting another effective view', async () => {
@@ -182,16 +257,56 @@ describe('visual Agent tools', () => {
     expect(second.isError).toBeUndefined();
     expect(second.details.view.viewId).toBe(first.details.view.viewId);
     expect(second.content.map((block: { type: string }) => block.type)).toEqual(['text', 'image']);
+    expect(second.details.budget).toMatchObject({ chartCallsUsed: 2, remainingChartCalls: 6, uniqueViewsUsed: 1, remainingViews: 0 });
     expect(views.size).toBe(1);
     expect(renderChart).toHaveBeenCalledTimes(2);
 
     const different = await executeTool(tools, 'get_kline_chart', { timeframe: '15m', bars: 38 });
     expect(different.isError).toBe(true);
+    expect(different.details).toMatchObject({ code: 'view_budget', budget: { chartCallsUsed: 3, uniqueViewsUsed: 1, remainingViews: 0 } });
     expect(renderChart).toHaveBeenCalledTimes(2);
     const saved = await executeTool(tools, 'save_market_analysis', analysisWith({
       '15m': { regime: 'range', evidence: 'The cached PNG is the same observed evidence.', viewIds: [first.details.view.viewId] },
     }));
     expect(saved.details.viewsUsed).toEqual([first.details.view.viewId]);
+  });
+
+  it('does not treat a durable but never-observed cache entry as a repeat at the view cap', async () => {
+    const cached = new Map<string, PersistedVisualChart>();
+    cached.set('1H:38', chartFor('persisted-but-unseen', '1H', 38));
+    const renderChart = vi.fn(async ({ viewId, timeframe, bars }: { viewId: string; timeframe: VisualAnalysisTimeframe; bars: number }) => {
+      const key = `${timeframe}:${bars}`;
+      const existing = cached.get(key);
+      if (existing) return existing;
+      const created = chartFor(viewId, timeframe, bars);
+      cached.set(key, created);
+      return created;
+    });
+    const { tools, views } = createVisualAgentTools(
+      identity,
+      renderChart,
+      undefined,
+      new AbortController().signal,
+      () => undefined,
+      { maxCalls: 8, maxViews: 1 },
+      ({ timeframe, bars }) => cached.has(`${timeframe}:${bars}`),
+    );
+
+    const first = await executeTool(tools, 'get_kline_chart', { timeframe: '15m', bars: 37 });
+    expect(first.isError).toBeUndefined();
+    const rejected = await executeTool(tools, 'get_kline_chart', { timeframe: '1H', bars: 38 });
+    expect(rejected).toMatchObject({ isError: true });
+    expect(rejected.details).toMatchObject({
+      code: 'view_budget',
+      budget: { chartCallsUsed: 2, uniqueViewsUsed: 1, remainingViews: 0 },
+    });
+    expect(renderChart).toHaveBeenCalledTimes(1);
+    expect([...views.keys()]).toEqual([first.details.view.viewId]);
+
+    const repeated = await executeTool(tools, 'get_kline_chart', { timeframe: '15m', bars: 37 });
+    expect(repeated.isError).toBeUndefined();
+    expect(repeated.details.view.viewId).toBe(first.details.view.viewId);
+    expect(repeated.details.budget).toMatchObject({ chartCallsUsed: 3, uniqueViewsUsed: 1 });
   });
 
   it('uses integer rails rather than a legacy bars enum and rejects overrides/invalid values', async () => {
@@ -221,6 +336,22 @@ describe('visual Agent tools', () => {
     expect(result.content).toHaveLength(1);
     expect(result.content[0]).toMatchObject({ type: 'text' });
     expect(result.content[0].type === 'text' && result.content[0].text).toContain('fixture renderer failed');
+  });
+
+  it('caps summary and evidence lengths while preserving valid boundary payloads', async () => {
+    expect(SAVE_MARKET_ANALYSIS_PARAMETERS.properties.summary).toMatchObject({ maxLength: 1_200 });
+    expect(SAVE_MARKET_ANALYSIS_PARAMETERS.properties.timeframeResults.items.properties.evidence).toMatchObject({ maxLength: 600 });
+    const { tools } = createVisualAgentTools(identity, vi.fn(), undefined, new AbortController().signal);
+    const longSummary = analysisWith();
+    longSummary.summary = 's'.repeat(1_201);
+    expect((await executeTool(tools, 'save_market_analysis', longSummary)).isError).toBe(true);
+    const longEvidence = analysisWith();
+    longEvidence.timeframeResults[0].evidence = 'e'.repeat(601);
+    expect((await executeTool(tools, 'save_market_analysis', longEvidence)).isError).toBe(true);
+    const boundaries = analysisWith();
+    boundaries.summary = 's'.repeat(1_200);
+    for (const result of boundaries.timeframeResults) result.evidence = `No chart was observed; insufficient information. ${'e'.repeat(600)}`.slice(0, 600);
+    expect((await executeTool(tools, 'save_market_analysis', boundaries)).isError).toBeUndefined();
   });
 
   it('rejects foreign and cross-timeframe viewIds instead of trusting model ownership claims', async () => {
@@ -308,6 +439,7 @@ function mockSessionFactory(
     context: VisualAgentSessionFactoryContext;
     executeCall: ExecuteCall;
     assistant: (text: string, tokens?: number) => MockAssistant;
+    beginAssistant: () => void;
   }) => Promise<void>,
 ) {
   const state = {
@@ -326,22 +458,30 @@ function mockSessionFactory(
     const emit = (event: AgentSessionEvent) => {
       for (const listener of listeners) listener(event);
     };
-    const assistant = (text: string, tokens = 10): MockAssistant => ({
-      role: 'assistant',
-      content: [{ type: 'text', text }],
-      api: context.model.api,
-      provider: context.model.provider,
-      model: context.model.id,
-      usage: usage(tokens, 5),
-      stopReason: 'stop',
-      timestamp: timestamp += 1,
-    });
+    const assistant = (text: string, tokens = 10): MockAssistant => {
+      const message: MockAssistant = {
+        role: 'assistant',
+        content: [{ type: 'text', text }],
+        api: context.model.api,
+        provider: context.model.provider,
+        model: context.model.id,
+        usage: usage(tokens, 5),
+        stopReason: 'stop',
+        timestamp: timestamp += 1,
+      };
+      emit({ type: 'message_start', message });
+      return message;
+    };
     const executeCall: ExecuteCall = async (name, args) => {
       const tool = context.customTools.find((candidate) => candidate.name === name);
       if (!tool) throw new Error(`Unexpected tool ${name}`);
       const toolCallId = `call-${++callIndex}`;
-      emit({ type: 'tool_execution_start', toolCallId, toolName: name, args });
-      const result = await tool.execute(toolCallId, args as never, undefined, undefined, toolContext);
+      const normalizedArgs = name === 'get_kline_chart' && args && typeof args === 'object' && !Array.isArray(args)
+        && !Object.prototype.hasOwnProperty.call(args, 'question')
+        ? { ...args as Record<string, unknown>, question: 'What visual structure does this window show?' }
+        : args;
+      emit({ type: 'tool_execution_start', toolCallId, toolName: name, args: normalizedArgs });
+      const result = await tool.execute(toolCallId, normalizedArgs as never, undefined, undefined, toolContext);
       emit({ type: 'tool_execution_end', toolCallId, toolName: name, result, isError: result.isError === true, durationMs: 1 });
       return result;
     };
@@ -367,6 +507,8 @@ function mockSessionFactory(
             messages.push(message);
             emit({ type: 'message_end', message });
             return message;
+          }, beginAssistant: () => {
+            assistant('An assistant response is still streaming.', 7);
           } }),
           new Promise<void>((resolve) => { finishPrompt = resolve; }),
         ]);
@@ -423,11 +565,36 @@ describe('PiVisualAgentRunner with mock sessions', () => {
     expect(result.usage?.totalTokens).toBe(34);
     expect(result.saved?.viewsUsed).toHaveLength(3);
     expect(result.endPayload).toMatchObject({ saved: true, terminate: true });
+    expect(result.metrics).toEqual({ chartCalls: 3, successfulChartCalls: 3, budgetRejections: 0, viewsUsed: 3, saveCalls: 1, peakChartConcurrency: 1 });
+    expect(result.timing.toolMs).toBe(4);
+    expect(result.timing.totalMs).toBeGreaterThanOrEqual(result.timing.modelMs);
+    expect(result.timing.otherMs).toBe(Math.max(0, result.timing.totalMs - result.timing.modelMs - result.timing.toolMs));
+    expect(result.toolEvents.filter((event) => event.phase === 'start' && event.toolName === 'get_kline_chart').every((event) => (
+      typeof (event.args as { question?: unknown }).question === 'string'
+    ))).toBe(true);
     const imageEvents = result.toolEvents.filter((event) => event.phase === 'end' && event.toolName === 'get_kline_chart');
     expect(imageEvents).toHaveLength(3);
     expect(imageEvents.every((event) => event.imageCount === 1 && event.contentTypes?.join(',') === 'text,image')).toBe(true);
     expect(imageEvents.map((event) => event.imageBytes?.[0])).toEqual([33, 33, 33]);
     expect(state.disposed).toBe(true);
+  });
+
+  it('records budget rejection and save/call metrics without requiring budget exhaustion', async () => {
+    const { factory } = mockSessionFactory(async ({ executeCall }) => {
+      let firstView = '';
+      for (let index = 0; index < 8; index += 1) {
+        const chart = await executeCall('get_kline_chart', { timeframe: '15m', bars: 31 + index, question: `Window ${index}: is there a specific ambiguity?` });
+        if (index === 0) firstView = chart.details.ok ? chart.details.view.viewId as string : '';
+      }
+      await executeCall('save_market_analysis', analysisWith({
+        '15m': { regime: 'range', evidence: 'The first returned PNG is sufficient for this mock save.', viewIds: [firstView] },
+      }));
+    });
+    const runner = new PiVisualAgentRunner({ provider: 'mock-provider', modelId: 'mock-vision', modelRuntime: mockRuntime(), sessionFactory: factory });
+    const result = await runner.run({ ...identity, renderChart: async ({ viewId, timeframe, bars }) => chartFor(viewId, timeframe, bars) });
+    expect(result.status).toBe('completed');
+    expect(result.metrics).toEqual({ chartCalls: 8, successfulChartCalls: 6, budgetRejections: 2, viewsUsed: 6, saveCalls: 1, peakChartConcurrency: 1 });
+    expect(result.timing.toolMs).toBe(9);
   });
 
   it('treats an Agent that ends without save_market_analysis as failed and still disposes', async () => {
@@ -446,8 +613,9 @@ describe('PiVisualAgentRunner with mock sessions', () => {
     expect(state.disposed).toBe(true);
   });
 
-  it('aborts and disposes on timeout', async () => {
-    const { factory, state } = mockSessionFactory(async () => {
+  it('aborts and disposes on timeout while closing an unfinished model timing interval', async () => {
+    const { factory, state } = mockSessionFactory(async ({ beginAssistant }) => {
+      beginAssistant();
       await new Promise<void>(() => undefined);
     });
     const runner = new PiVisualAgentRunner({
@@ -461,6 +629,9 @@ describe('PiVisualAgentRunner with mock sessions', () => {
 
     expect(result.status).toBe('timeout');
     expect(result.error?.code).toBe('timeout');
+    expect(result.timing.modelMs).toBeGreaterThan(0);
+    expect(result.timing.totalMs).toBeGreaterThanOrEqual(result.timing.modelMs);
+    expect(result.metrics).toMatchObject({ chartCalls: 0, saveCalls: 0, viewsUsed: 0 });
     expect(state.aborted).toBe(true);
     expect(state.disposed).toBe(true);
   });

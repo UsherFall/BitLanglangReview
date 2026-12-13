@@ -21,7 +21,7 @@ function snapshot() {
     run: { id: 'run-one', status: 'queued', observationPool: [] },
     items: [],
     views: [],
-    progress: { total: 0, completed: 0, failed: 0, unavailable: 0, cancelled: 0, pending: 0, running: 0, finished: 0, views: 0 },
+    progress: { total: 0, completed: 0, failed: 0, unavailable: 0, cancelled: 0, pending: 0, running: 0, finished: 0, views: 0, activeItems: [], itemConcurrencyLimit: 5 },
   };
 }
 
@@ -120,6 +120,7 @@ describe('registerVisualAnalysisRoutes', () => {
 
     expect(response.status).toBe(200);
     expect(response.json.views[0].imageUrl).not.toContain('base64');
+    expect(response.json.progress).toMatchObject({ activeItems: [], itemConcurrencyLimit: 5 });
     expect(response.text).not.toContain(secret);
     expect((await invokeRoute(handler, { url: '/' })).status).toBe(400);
     expect((await invokeRoute(handler, { method: 'POST', url: '/?id=run-one' })).status).toBe(405);

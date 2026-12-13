@@ -10,6 +10,7 @@ import {
   type VisualAnalysisObservationItem,
   type VisualAnalysisRunStatus,
   type VisualAnalysisTimeframe,
+  type VisualBaselineMapping,
   type VisualChartRenderInput,
   type VisualMarketAnalysisResult,
 } from '../domain/visual-analysis';
@@ -38,6 +39,7 @@ import {
 import type { RenderedVisualChart, VisualChartRenderer } from './visual-chart-renderer';
 import type { VisualCandleWindowReader } from './visual-candle-window';
 
+export const VISUAL_ANALYSIS_ITEM_CONCURRENCY: 5 = 5;
 export const VISUAL_ANALYSIS_ITEM_TIMEOUT_MS = VISUAL_AGENT_DEFAULT_TIMEOUT_MS;
 export const VISUAL_ANALYSIS_RUN_TIMEOUT_MS = 30 * 60_000;
 export const VISUAL_ANALYSIS_MAX_HEAT_ITEMS = 20;
@@ -86,7 +88,16 @@ export type VisualAnalysisServiceOptions = {
   runTimeoutMs?: number;
   maxViewsPerItem?: number;
   maxChartCallsPerItem?: number;
+  /** Tool-only replay seam; production defaults to the explicit same-source baselines. */
+  baselineMappings?: (source: MarketDataSource) => VisualBaselineMapping[];
   now?: () => number;
+};
+
+type ActiveItemExecution = {
+  itemId: string;
+  controller: AbortController;
+  timer?: ReturnType<typeof setTimeout>;
+  timedOut: boolean;
 };
 
 type ActiveExecution = {
@@ -94,9 +105,8 @@ type ActiveExecution = {
   controller: AbortController;
   promise: Promise<void>;
   runTimer?: ReturnType<typeof setTimeout>;
-  itemController?: AbortController;
-  itemTimer?: ReturnType<typeof setTimeout>;
-  currentItemId?: string;
+  items: Map<string, ActiveItemExecution>;
+  peakItemConcurrency: number;
   cancelRequested: boolean;
   timedOut: boolean;
 };
@@ -166,6 +176,7 @@ export class VisualAnalysisRunService {
   private readonly runTimeoutMs: number;
   private readonly maxViewsPerItem: number;
   private readonly maxChartCallsPerItem: number;
+  private readonly baselineMappings: (source: MarketDataSource) => VisualBaselineMapping[];
   private readonly now: () => number;
   private active?: ActiveExecution;
   private disposing = false;
@@ -182,6 +193,7 @@ export class VisualAnalysisRunService {
     this.runTimeoutMs = options.runTimeoutMs ?? VISUAL_ANALYSIS_RUN_TIMEOUT_MS;
     this.maxViewsPerItem = Math.min(options.maxViewsPerItem ?? VISUAL_AGENT_MAX_VIEWS, VISUAL_AGENT_MAX_VIEWS);
     this.maxChartCallsPerItem = Math.min(options.maxChartCallsPerItem ?? VISUAL_AGENT_MAX_CHART_CALLS, VISUAL_AGENT_MAX_CHART_CALLS);
+    this.baselineMappings = options.baselineMappings ?? visualBaselineMappings;
     this.now = options.now ?? Date.now;
     for (const budget of [this.itemTimeoutMs, this.runTimeoutMs, this.maxViewsPerItem, this.maxChartCallsPerItem]) {
       if (!Number.isFinite(budget) || budget <= 0) throw new Error('Visual-analysis budgets must be positive finite values');
@@ -194,7 +206,7 @@ export class VisualAnalysisRunService {
     const input = validateCreateVisualAnalysisRunInput(value, this.now());
     const items = buildVisualAnalysisObservationPool({
       ...input,
-      baselineMappings: visualBaselineMappings(input.source),
+      baselineMappings: this.baselineMappings(input.source),
     });
     if (items.length > VISUAL_ANALYSIS_MAX_HEAT_ITEMS + VISUAL_ANALYSIS_MAX_BASELINE_ITEMS) {
       throw new VisualAnalysisServiceError('invalid_input', 'The visual-analysis observation pool exceeds 20 heat + 3 baseline items');
@@ -222,6 +234,8 @@ export class VisualAnalysisRunService {
       runId,
       controller: new AbortController(),
       promise: Promise.resolve(),
+      items: new Map(),
+      peakItemConcurrency: 0,
       cancelRequested: false,
       timedOut: false,
     };
@@ -243,6 +257,7 @@ export class VisualAnalysisRunService {
     const items = this.store.listItems(runId);
     const views = this.store.listViews(runId);
     const current = items.find((item) => item.status === 'running');
+    const runningItems = items.filter((item) => item.status === 'running');
     const terminal = new Set(['completed', 'failed', 'unavailable', 'cancelled']);
     // Durable PNGs may include a cancelled render that never reached the model.
     // The public "seen" count follows successful Agent view ownership instead.
@@ -259,6 +274,8 @@ export class VisualAnalysisRunService {
       views: views.filter((view) => viewsUsed.has(view.id)).length,
       currentItemId: current?.id,
       currentInstrument: current?.instrument ?? undefined,
+      activeItems: runningItems.map((item) => ({ itemId: item.id, instrument: item.instrument })),
+      itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
     };
     return {
       run: publicRun(run),
@@ -276,7 +293,7 @@ export class VisualAnalysisRunService {
     if (execution?.runId === runId) {
       execution.cancelRequested = true;
       execution.controller.abort(new Error('Visual-analysis run was cancelled'));
-      execution.itemController?.abort(new Error('Visual-analysis run was cancelled'));
+      abortActiveItems(execution, new Error('Visual-analysis run was cancelled'));
       for (const item of this.store.listItems(runId)) {
         if (item.status === 'pending') this.finishPendingAsCancelled(item, 'cancelled', 'Cancelled before the item started');
       }
@@ -323,29 +340,46 @@ export class VisualAnalysisRunService {
   private async executeRun(execution: ActiveExecution): Promise<void> {
     const { runId } = execution;
     this.store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() });
-    this.store.appendEvent({ runId, type: 'run_started' });
+    this.store.appendEvent({
+      runId,
+      type: 'run_started',
+      payload: { itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY },
+    });
     execution.runTimer = setTimeout(() => {
       execution.timedOut = true;
-      execution.controller.abort(new Error('Visual-analysis run exceeded its 30 minute budget'));
-      execution.itemController?.abort(new Error('Visual-analysis run exceeded its 30 minute budget'));
+      const reason = new Error('Visual-analysis run exceeded its 30 minute budget');
+      execution.controller.abort(reason);
+      abortActiveItems(execution, reason);
     }, this.runTimeoutMs);
 
     try {
-      for (const item of this.store.listItems(runId)) {
-        if (execution.controller.signal.aborted) break;
-        if (item.status === 'unavailable') continue;
-        if (item.status !== 'pending') continue;
-        await this.processItem(execution, item);
-      }
+      const queue = this.store.listItems(runId).filter((item) => item.status === 'pending');
+      let nextIndex = 0;
+      const worker = async (): Promise<void> => {
+        while (!execution.controller.signal.aborted) {
+          // Synchronous claim before the first await: workers cannot take one item twice.
+          const index = nextIndex++;
+          if (index >= queue.length) return;
+          await this.processItem(execution, queue[index]);
+        }
+      };
+      const workers = Array.from(
+        { length: Math.min(VISUAL_ANALYSIS_ITEM_CONCURRENCY, queue.length) },
+        () => worker(),
+      );
+      await Promise.allSettled(workers);
     } finally {
       if (execution.runTimer) clearTimeout(execution.runTimer);
-      this.finalizeRun(execution);
       try {
-        // A run reuses one lazy browser across its items, then releases it. The
-        // next run can lazily start a fresh one; ordinary review never starts it.
-        await this.renderer.dispose?.();
-      } catch (error) {
-        this.store.appendEvent({ runId, type: 'renderer_cleanup_error', payload: { error: safeVisualAgentError(error) } });
+        // Every worker has settled, including its own tracked evidence writes.
+        this.finalizeRun(execution);
+      } finally {
+        try {
+          // The shared lazy browser is always the last run resource to be released.
+          await this.renderer.dispose?.();
+        } catch (error) {
+          this.store.appendEvent({ runId, type: 'renderer_cleanup_error', payload: { error: safeVisualAgentError(error) } });
+        }
       }
     }
   }
@@ -360,22 +394,45 @@ export class VisualAnalysisRunService {
     }
     const run = this.store.getRun(execution.runId)!;
     const itemController = new AbortController();
-    execution.itemController = itemController;
-    execution.currentItemId = item.id;
-    let itemTimedOut = false;
+    const itemExecution: ActiveItemExecution = {
+      itemId: item.id,
+      controller: itemController,
+      timedOut: false,
+    };
+    execution.items.set(item.id, itemExecution);
+    execution.peakItemConcurrency = Math.max(execution.peakItemConcurrency, execution.items.size);
     const abortFromRun = () => itemController.abort(execution.controller.signal.reason);
     if (execution.controller.signal.aborted) abortFromRun();
     else execution.controller.signal.addEventListener('abort', abortFromRun, { once: true });
-    execution.itemTimer = setTimeout(() => {
-      itemTimedOut = true;
+    itemExecution.timer = setTimeout(() => {
+      itemExecution.timedOut = true;
       itemController.abort(new Error(`Visual-analysis item exceeded its ${this.itemTimeoutMs}ms budget`));
     }, this.itemTimeoutMs);
     this.store.updateItem(item.id, { status: 'running', startedAt: new Date().toISOString() });
-    this.store.appendEvent({ runId: run.id, itemId: item.id, type: 'item_started', payload: { instrument: item.instrument } });
+    this.store.appendEvent({
+      runId: run.id,
+      itemId: item.id,
+      type: 'item_started',
+      payload: {
+        instrument: item.instrument,
+        activeItemCount: execution.items.size,
+        itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
+      },
+    });
 
     let chartCalls = 0;
+    let evidence: Promise<void> | undefined;
+    const pendingOperations = new Set<Promise<unknown>>();
+    const trackOperation = <T>(operation: Promise<T>): Promise<T> => {
+      pendingOperations.add(operation);
+      void operation.then(
+        () => { pendingOperations.delete(operation); },
+        () => { pendingOperations.delete(operation); },
+      );
+      return raceWithAbort(operation, itemController.signal);
+    };
     const assertActive = () => {
-      if (this.active !== execution || execution.currentItemId !== item.id || itemController.signal.aborted) {
+      if (this.active !== execution || execution.items.get(item.id)?.controller !== itemController || itemController.signal.aborted) {
         throw new VisualAnalysisAbortError();
       }
     };
@@ -401,13 +458,13 @@ export class VisualAnalysisRunService {
         throw new VisualAnalysisBudgetError('view_budget', `Effective view budget ${this.maxViewsPerItem} reached; save with the evidence already returned`);
       }
 
-      const window = await raceWithAbort(this.candleReader.read({
+      const window = await trackOperation(this.candleReader.read({
         source: item.source,
         instrument: item.instrument!,
         timeframe: request.timeframe,
         bars: request.bars,
         anchor: run.anchor,
-      }), itemController.signal);
+      }));
       assertActive();
       const renderInput: VisualChartRenderInput = {
         viewId: request.viewId,
@@ -419,7 +476,7 @@ export class VisualAnalysisRunService {
         candles: window.candles,
         warning: window.warning,
       };
-      const chart = await raceWithAbort(this.renderer.render(renderInput), itemController.signal);
+      const chart = await trackOperation(this.renderer.render(renderInput));
       assertActive();
       const view = this.store.persistView({ runId: run.id, itemId: item.id, viewId: request.viewId, chart });
       this.store.appendEvent({
@@ -436,11 +493,12 @@ export class VisualAnalysisRunService {
     };
 
     try {
+      if (itemController.signal.aborted) throw new VisualAnalysisAbortError();
       if (item.origins.includes('baseline') && !item.origins.includes('heat')) {
         try {
-          await raceWithAbort(this.candleReader.read({
+          await trackOperation(this.candleReader.read({
             source: item.source, instrument: item.instrument, timeframe: '1D', bars: 1, anchor: run.anchor,
-          }), itemController.signal);
+          }));
           assertActive();
         } catch (error) {
           if (itemController.signal.aborted) throw error;
@@ -448,7 +506,17 @@ export class VisualAnalysisRunService {
           this.store.updateItem(item.id, {
             status: 'unavailable', errorCode: 'unavailable', error: reason, finishedAt: new Date().toISOString(),
           });
-          this.store.appendEvent({ runId: run.id, itemId: item.id, type: 'item_finished', payload: { status: 'unavailable', error: reason } });
+          this.store.appendEvent({
+            runId: run.id,
+            itemId: item.id,
+            type: 'item_finished',
+            payload: {
+              status: 'unavailable',
+              error: reason,
+              activeItemCount: Math.max(0, execution.items.size - 1),
+              itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
+            },
+          });
           return;
         }
       }
@@ -466,7 +534,7 @@ export class VisualAnalysisRunService {
       }));
       // Preserve raw text/tool events even when the outer budget race wins on
       // cancellation. Late evidence updates only this old run/item, never a new one.
-      const evidence = this.trackAgentEvidence(run.id, item.id, runnerPromise);
+      evidence = this.trackAgentEvidence(run.id, item.id, runnerPromise);
       const result = await raceWithAbort(runnerPromise, itemController.signal);
       await evidence;
 
@@ -474,7 +542,7 @@ export class VisualAnalysisRunService {
         this.finishItem(item.id, 'cancelled', 'cancelled', 'Item cancelled; completed views and text remain available');
       } else if (execution.timedOut) {
         this.finishItem(item.id, 'failed', 'run_timeout', 'Run timeout reached before this item completed');
-      } else if (itemTimedOut || result.status === 'timeout') {
+      } else if (itemExecution.timedOut || result.status === 'timeout') {
         this.finishItem(item.id, 'failed', 'item_timeout', `Item exceeded its ${this.itemTimeoutMs}ms timeout`);
       } else if (result.status === 'completed' && result.saved) {
         if (result.saved.viewsUsed.length === 0) {
@@ -484,7 +552,17 @@ export class VisualAnalysisRunService {
             status: 'completed', analysis: result.saved.analysis, viewsUsed: result.saved.viewsUsed,
             finishedAt: new Date().toISOString(),
           });
-          this.store.appendEvent({ runId: run.id, itemId: item.id, type: 'item_finished', payload: { status: 'completed', views: result.saved.viewsUsed } });
+          this.store.appendEvent({
+            runId: run.id,
+            itemId: item.id,
+            type: 'item_finished',
+            payload: {
+              status: 'completed',
+              views: result.saved.viewsUsed,
+              activeItemCount: Math.max(0, execution.items.size - 1),
+              itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
+            },
+          });
         }
       } else {
         this.finishItem(item.id, 'failed', result.error?.code ?? 'agent_error', result.error?.message ?? 'Agent failed without a structured result');
@@ -494,7 +572,7 @@ export class VisualAnalysisRunService {
         this.finishItem(item.id, 'cancelled', 'cancelled', 'Item cancelled; no new item will start');
       } else if (execution.timedOut) {
         this.finishItem(item.id, 'failed', 'run_timeout', 'Run timeout interrupted this item');
-      } else if (itemTimedOut) {
+      } else if (itemExecution.timedOut) {
         this.finishItem(item.id, 'failed', 'item_timeout', `Item exceeded its ${this.itemTimeoutMs}ms timeout`);
       } else if (error instanceof VisualAnalysisBudgetError) {
         this.finishItem(item.id, 'failed', error.code, error.message);
@@ -502,10 +580,20 @@ export class VisualAnalysisRunService {
         this.finishItem(item.id, 'failed', 'agent_error', safeVisualAgentError(error));
       }
     } finally {
-      if (execution.itemTimer) clearTimeout(execution.itemTimer);
+      if (itemExecution.timer) clearTimeout(itemExecution.timer);
       execution.controller.signal.removeEventListener('abort', abortFromRun);
-      execution.itemController = undefined;
-      execution.currentItemId = undefined;
+      // A worker is not finished until its evidence and any abort-detached
+      // CandleReader/Renderer operations have settled. In particular, the
+      // Renderer promise resolves only after its Page finally/close completes.
+      try {
+        if (evidence) await evidence;
+      } finally {
+        try {
+          await Promise.allSettled([...pendingOperations]);
+        } finally {
+          execution.items.delete(item.id);
+        }
+      }
     }
   }
 
@@ -550,6 +638,8 @@ export class VisualAnalysisRunService {
         model: result.model,
         modelFallbackMessage: result.modelFallbackMessage,
         promptVersion: result.promptVersion,
+        timing: result.timing,
+        metrics: result.metrics,
         activeTools: result.activeTools,
         callableTools: result.callableTools,
         registeredTools: result.registeredTools,
@@ -586,12 +676,41 @@ export class VisualAnalysisRunService {
   private finishItem(itemId: string, status: 'failed' | 'cancelled', errorCode: string, error: string): void {
     this.store.updateItem(itemId, { status, errorCode, error, finishedAt: new Date().toISOString() });
     const item = this.store.getItem(itemId);
-    if (item) this.store.appendEvent({ runId: item.runId, itemId, type: 'item_finished', payload: { status, errorCode, error } });
+    if (item) {
+      const execution = this.active?.runId === item.runId ? this.active : undefined;
+      this.store.appendEvent({
+        runId: item.runId,
+        itemId,
+        type: 'item_finished',
+        payload: {
+          status,
+          errorCode,
+          error,
+          ...(execution ? {
+            activeItemCount: Math.max(0, execution.items.size - (execution.items.has(itemId) ? 1 : 0)),
+            itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
+          } : {}),
+        },
+      });
+    }
   }
 
   private finishPendingAsCancelled(item: VisualAnalysisItemRecord, errorCode: string, error: string): void {
     this.store.updateItem(item.id, { status: 'cancelled', errorCode, error, finishedAt: new Date().toISOString() });
-    this.store.appendEvent({ runId: item.runId, itemId: item.id, type: 'item_finished', payload: { status: 'cancelled', errorCode } });
+    const execution = this.active?.runId === item.runId ? this.active : undefined;
+    this.store.appendEvent({
+      runId: item.runId,
+      itemId: item.id,
+      type: 'item_finished',
+      payload: {
+        status: 'cancelled',
+        errorCode,
+        ...(execution ? {
+          activeItemCount: execution.items.size,
+          itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
+        } : {}),
+      },
+    });
   }
 
   private finalizeRun(execution: ActiveExecution): void {
@@ -633,6 +752,8 @@ export class VisualAnalysisRunService {
         failed: items.filter((item) => item.status === 'failed').length,
         unavailable: items.filter((item) => item.status === 'unavailable').length,
         cancelled: items.filter((item) => item.status === 'cancelled').length,
+        peakItemConcurrency: execution.peakItemConcurrency,
+        itemConcurrencyLimit: VISUAL_ANALYSIS_ITEM_CONCURRENCY,
         usage,
       },
     });
@@ -672,6 +793,8 @@ export type VisualAnalysisRunSnapshot = {
     views: number;
     currentItemId?: string;
     currentInstrument?: string;
+    activeItems: Array<{ itemId: string; instrument: string | null }>;
+    itemConcurrencyLimit: typeof VISUAL_ANALYSIS_ITEM_CONCURRENCY;
   };
 };
 
@@ -711,6 +834,10 @@ function persistedChart(view: VisualAnalysisViewRecord, png: Buffer): PersistedV
     },
   };
   return { chart, imageRef: view.imagePath };
+}
+
+function abortActiveItems(execution: ActiveExecution, reason: unknown): void {
+  for (const item of execution.items.values()) item.controller.abort(reason);
 }
 
 async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

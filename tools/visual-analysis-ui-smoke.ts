@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
@@ -8,15 +9,28 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import type { HeatScanPayload } from '../src/domain/market-heat';
 import type { VisualAnalysisSnapshot } from '../src/domain/visual-analysis';
+import type { VisualAgentView } from '../src/server/pi-visual-agent';
+import { visualPngDimensions } from '../src/server/visual-chart-renderer';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const evidenceRoot = path.join(
+const evidenceRoot = path.resolve(
   projectRoot,
-  '.trellis/tasks/12-12-selection-visual-market-analysis/research/out/stage-6',
+  process.env.VISUAL_ANALYSIS_UI_EVIDENCE_DIR?.trim()
+    || '.trellis/tasks/12-12-visual-agent-efficiency-tuning/research/out/ui-smoke',
 );
-const sourcePngPath = path.join(
+const sourcePngEnv = process.env.VISUAL_ANALYSIS_UI_SOURCE_PNG?.trim();
+if (!sourcePngEnv) {
+  throw new Error(
+    'Set VISUAL_ANALYSIS_UI_SOURCE_PNG to a real visual-analysis-smoke PNG with its adjacent view JSON. '
+    + 'Set VISUAL_ANALYSIS_UI_SOURCE_METADATA only when that JSON is elsewhere; optionally set VISUAL_ANALYSIS_UI_EVIDENCE_DIR. '
+    + 'No backend or visual model is called.',
+  );
+}
+const sourcePngPath = path.resolve(projectRoot, sourcePngEnv);
+const sourceMetadataPath = path.resolve(
   projectRoot,
-  '.trellis/tasks/12-12-selection-visual-market-analysis/research/out/up.png',
+  process.env.VISUAL_ANALYSIS_UI_SOURCE_METADATA?.trim()
+    || `${sourcePngPath.replace(/\.png$/i, '')}.json`,
 );
 const anchor = 1781525100000;
 
@@ -101,7 +115,54 @@ const snapshot: VisualAnalysisSnapshot = {
     rendererVersion: 'bare-candles-v1',
     imageUrl: '/api/visual-analysis/image?id=fixture-up',
   }],
-  progress: { total: 2, completed: 1, failed: 0, unavailable: 1, cancelled: 0, pending: 0, running: 0, finished: 2, views: 1 },
+  progress: { total: 2, completed: 1, failed: 0, unavailable: 1, cancelled: 0, pending: 0, running: 0, finished: 2, views: 1, activeItems: [], itemConcurrencyLimit: 5 },
+};
+
+const runningSnapshot: VisualAnalysisSnapshot = {
+  run: { ...snapshot.run, status: 'running', error: undefined },
+  items: [
+    {
+      id: 'ui-smoke-running-btc',
+      runId: snapshot.run.id,
+      position: 0,
+      asset: 'bitcoin',
+      source: 'binance',
+      instrument: 'BTCUSDT',
+      origins: ['heat', 'baseline'],
+      status: 'running',
+      viewsUsed: [],
+    },
+    {
+      id: 'ui-smoke-running-eth',
+      runId: snapshot.run.id,
+      position: 1,
+      asset: null,
+      source: 'binance',
+      instrument: 'ETHUSDT',
+      origins: ['heat'],
+      status: 'running',
+      viewsUsed: [],
+    },
+  ],
+  views: [],
+  progress: {
+    total: 2,
+    completed: 0,
+    failed: 0,
+    unavailable: 0,
+    cancelled: 0,
+    pending: 0,
+    running: 2,
+    finished: 0,
+    views: 0,
+    currentItemId: 'ui-smoke-running-btc',
+    currentInstrument: 'BTCUSDT',
+    activeItems: [
+      { itemId: 'ui-smoke-running-btc', instrument: 'BTCUSDT' },
+      { itemId: 'ui-smoke-running-eth', instrument: 'ETHUSDT' },
+    ],
+    itemConcurrencyLimit: 5,
+  },
 };
 
 async function availablePort(): Promise<number> {
@@ -121,6 +182,54 @@ async function availablePort(): Promise<number> {
 async function main() {
   await fs.mkdir(evidenceRoot, { recursive: true });
   const png = await fs.readFile(sourcePngPath);
+  const sourcePngDimensions = visualPngDimensions(png);
+  const sourceView = JSON.parse(await fs.readFile(sourceMetadataPath, 'utf8')) as VisualAgentView;
+  const sourceMetadata = sourceView.metadata;
+  const sourceSha256 = createHash('sha256').update(png).digest('hex');
+  assert(sourceMetadata && typeof sourceMetadata === 'object', 'Source view metadata is required');
+  assert.equal(sourceMetadata.viewId, sourceView.viewId);
+  assert.equal(sourceMetadata.source, snapshot.run.source, 'Use the bound BTC smoke fixture identity');
+  assert.equal(sourceMetadata.instrument, snapshot.items[0].instrument, 'Use the bound BTC smoke fixture identity');
+  assert.equal(sourceMetadata.analysisAnchor, anchor, 'Use the bound BTC smoke fixture anchor');
+  assert(snapshot.items[0].analysis?.timeframeResults.some((result) => result.timeframe === sourceMetadata.timeframe));
+  assert(Number.isInteger(sourceMetadata.requestedBars) && Number.isInteger(sourceMetadata.actualBars));
+  assert(Number.isFinite(sourceMetadata.firstTimestamp) && Number.isFinite(sourceMetadata.lastTimestamp));
+  assert.equal(sourceView.sha256, sourceSha256);
+  assert.equal(sourceView.bytes, png.length);
+  assert.equal(sourceView.width, sourcePngDimensions.width);
+  assert.equal(sourceView.height, sourcePngDimensions.height);
+
+  // Keep both the served PNG and every mocked view/dialog field faithful to
+  // the explicit real smoke evidence instead of pairing arbitrary bytes with
+  // stale BTC/15m/77 metadata.
+  Object.assign(snapshot.views[0], {
+    id: sourceMetadata.viewId,
+    source: sourceMetadata.source,
+    instrument: sourceMetadata.instrument,
+    timeframe: sourceMetadata.timeframe,
+    requestedBars: sourceMetadata.requestedBars,
+    actualBars: sourceMetadata.actualBars,
+    analysisAnchor: sourceMetadata.analysisAnchor,
+    firstTimestamp: sourceMetadata.firstTimestamp,
+    lastTimestamp: sourceMetadata.lastTimestamp,
+    warning: sourceMetadata.warning,
+    rendererVersion: sourceMetadata.rendererVersion,
+    imageUrl: `/api/visual-analysis/image?id=${encodeURIComponent(sourceMetadata.viewId)}`,
+    sha256: sourceSha256,
+    bytes: png.length,
+    ...sourcePngDimensions,
+  });
+  const completedItem = snapshot.items[0];
+  completedItem.viewsUsed = [sourceMetadata.viewId];
+  completedItem.analysis!.summary = `UI smoke：只观察了 ${sourceMetadata.timeframe}；其他周期保持 unknown，不代表真实市场结论。`;
+  for (const result of completedItem.analysis!.timeframeResults) {
+    const observed = result.timeframe === sourceMetadata.timeframe;
+    result.regime = observed ? 'up' : 'unknown';
+    result.evidence = observed
+      ? '真实 smoke 原图仅用于 UI 链路验证；此处不重新评价行情语义。'
+      : `未观察 ${result.timeframe}，信息不足。`;
+    result.viewIds = observed ? [sourceMetadata.viewId] : [];
+  }
   const port = await availablePort();
   const server = await createServer({
     configFile: false,
@@ -138,6 +247,8 @@ async function main() {
   const pageErrors: string[] = [];
   const requests: string[] = [];
   let createRequest: Record<string, unknown> | undefined;
+  let serveTerminalSnapshot = false;
+  const responseCounts = { runningPost: 0, runningGet: 0, terminalGet: 0 };
 
   try {
     await server.listen();
@@ -159,10 +270,15 @@ async function main() {
       if (url.pathname === '/api/scan') return route.fulfill({ json: heat });
       if (url.pathname === '/api/visual-analysis/runs' && request.method() === 'POST') {
         createRequest = request.postDataJSON() as Record<string, unknown>;
-        return route.fulfill({ status: 202, json: { runId: snapshot.run.id, ...snapshot } });
+        responseCounts.runningPost += 1;
+        return route.fulfill({ status: 202, json: { ...runningSnapshot, runId: runningSnapshot.run.id } });
       }
-      if (url.pathname === '/api/visual-analysis/run') return route.fulfill({ json: snapshot });
-      if (url.pathname === '/api/visual-analysis/image' && url.searchParams.get('id') === 'fixture-up') {
+      if (url.pathname === '/api/visual-analysis/run') {
+        if (serveTerminalSnapshot) responseCounts.terminalGet += 1;
+        else responseCounts.runningGet += 1;
+        return route.fulfill({ json: serveTerminalSnapshot ? snapshot : runningSnapshot });
+      }
+      if (url.pathname === '/api/visual-analysis/image' && url.searchParams.get('id') === sourceMetadata.viewId) {
         return route.fulfill({ status: 200, contentType: 'image/png', body: png });
       }
       return route.fulfill({ status: 404, json: { error: `No UI smoke route for ${request.method()} ${url.pathname}` } });
@@ -176,7 +292,24 @@ async function main() {
     assert.equal(await page.getByLabel('AI 热度品种数').inputValue(), '5');
     await page.getByRole('button', { name: 'AI 行情分析', exact: true }).click();
     await page.getByLabel('AI 行情分析面板').waitFor();
+
+    const activeList = page.getByLabel('正在分析的品种');
+    await activeList.locator('li').nth(1).waitFor();
+    const runningParallelLabel = await page.locator('.visual-analysis-active-summary strong').textContent();
+    assert.equal(runningParallelLabel, '2 / 上限 5');
+    assert.deepEqual(await activeList.locator('li').allTextContents(), ['BTCUSDT', 'ETHUSDT']);
+    assert.equal(await activeList.getByText('BTCUSDT', { exact: true }).isVisible(), true);
+    assert.equal(await activeList.getByText('ETHUSDT', { exact: true }).isVisible(), true);
+    assert.equal(await page.locator('.visual-analysis-item.running').count(), 2);
+    assert.equal(responseCounts.runningPost, 1);
+    assert(responseCounts.runningGet >= 1);
+    await page.screenshot({ path: path.join(evidenceRoot, 'ui-running.png'), fullPage: true });
+
+    // Only after capturing the multi-running App DOM do subsequent polls receive the existing terminal fixture.
+    serveTerminalSnapshot = true;
     await page.getByText('总进度 2/2').waitFor();
+    await page.locator('.visual-analysis-active-list').waitFor({ state: 'detached' });
+    assert(responseCounts.terminalGet >= 1);
     assert(createRequest);
     assert.equal(createRequest.source, 'binance');
     assert.equal(createRequest.anchor, anchor);
@@ -186,33 +319,39 @@ async function main() {
       ['BTCUSDT', 'SMOKE0USDT', 'SMOKE1USDT', 'SMOKE2USDT', 'SMOKE3USDT'],
     );
     await page.locator('.visual-analysis-item.completed > summary').click();
-    await page.getByText('UI smoke：只观察了 15m；其他周期保持 unknown，不代表真实市场结论。').waitFor();
-    assert.equal(await page.locator('.visual-analysis-regime.unknown').count(), 3);
-    assert.equal(await page.locator('.visual-analysis-regime.up').count(), 1);
+    await page.getByText(completedItem.analysis!.summary, { exact: true }).waitFor();
+    const expectedRegimes = completedItem.analysis!.timeframeResults.map((result) => result.regime);
+    assert.equal(await page.locator('.visual-analysis-regime.unknown').count(), expectedRegimes.filter((regime) => regime === 'unknown').length);
+    assert.equal(await page.locator('.visual-analysis-regime.up').count(), expectedRegimes.filter((regime) => regime === 'up').length);
     assert.equal(await page.getByLabel('失败或不可用项').count(), 1);
     assert.equal(await page.locator('.heat-activity-table tbody tr').count(), 6);
     assert.equal(await page.locator('.visual-analysis-panel').evaluate((element) => getComputedStyle(element).position), 'static');
     assert.equal(await page.locator('.heat-scan-results .visual-analysis-panel').count(), 1);
     await page.screenshot({ path: path.join(evidenceRoot, 'ui-results.png'), fullPage: true });
 
-    await page.getByRole('button', { name: '查看 BTCUSDT 15m 77 根视图' }).click();
+    const openImageButton = `查看 ${sourceMetadata.instrument} ${sourceMetadata.timeframe} ${sourceMetadata.actualBars} 根视图`;
+    await page.getByRole('button', { name: openImageButton, exact: true }).click();
     await page.getByRole('dialog').waitFor();
     const image = page.getByRole('img');
-    await page.waitForFunction(() => {
+    await page.waitForFunction(({ width, height }) => {
       const element = document.querySelector('.visual-analysis-image-canvas img');
-      return element instanceof HTMLImageElement && element.complete && element.naturalWidth === 1200 && element.naturalHeight === 768;
-    });
-    assert.equal(await image.getAttribute('src'), '/api/visual-analysis/image?id=fixture-up');
+      return element instanceof HTMLImageElement && element.complete
+        && element.naturalWidth === width && element.naturalHeight === height;
+    }, sourcePngDimensions);
+    const expectedImageSrc = `/api/visual-analysis/image?id=${sourceMetadata.viewId}`;
+    assert.equal(await image.getAttribute('src'), expectedImageSrc);
     const dialogText = await page.getByRole('dialog').textContent();
-    assert(dialogText?.includes('77/77 根'));
-    assert(dialogText?.includes('2026-06-15'));
+    assert(dialogText?.includes(`${sourceMetadata.actualBars}/${sourceMetadata.requestedBars} 根`));
+    assert(dialogText?.includes(new Date(sourceMetadata.lastTimestamp).toISOString().slice(0, 10)));
+    assert(dialogText?.includes(sourceMetadata.instrument));
+    assert(dialogText?.includes(sourceMetadata.timeframe));
     assert(!dialogText?.includes(sourcePngPath));
     assert(!dialogText?.includes('imagePath'));
     await page.screenshot({ path: path.join(evidenceRoot, 'ui-image.png'), fullPage: true });
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('dialog').count(), 0);
 
-    await page.getByRole('button', { name: '查看 BTCUSDT 15m 77 根视图' }).click();
+    await page.getByRole('button', { name: openImageButton, exact: true }).click();
     await page.getByRole('button', { name: '关闭图片' }).click();
     assert.equal(await page.getByRole('dialog').count(), 0);
     await page.setViewportSize({ width: 700, height: 900 });
@@ -243,39 +382,63 @@ async function main() {
     assert.deepEqual(pageErrors, []);
 
     const manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       status: 'completed',
       runtime: 'real Playwright Chromium + actual App DOM + Vite; API and PNG served by Playwright network routes',
+      evidenceClassification: {
+        kind: 'ui-route-mock',
+        realChromiumAppDom: true,
+        apiAndPngRoutesMocked: true,
+        realBackendConcurrencyEvidence: false,
+        note: 'The two running items prove only App DOM rendering of a mocked concurrent snapshot; they do not prove backend worker overlap.',
+      },
       paidModelCalled: false,
       exchangeCalled: false,
       backendCompositionRootLoaded: false,
       server: { host: '127.0.0.1', port, strictPort: true, closedAfterRun: true },
       defaultHeatLimit: 5,
       createRequest,
+      running: {
+        routeMockOnly: true,
+        activeCount: 2,
+        itemConcurrencyLimit: 5,
+        instruments: ['BTCUSDT', 'ETHUSDT'],
+        visibleParallelLabel: runningParallelLabel,
+        responseCounts,
+        screenshot: 'ui-running.png',
+      },
       result: {
         summaryVisible: true,
-        timeframeRegimes: ['unknown', 'unknown', 'unknown', 'up'],
+        timeframeRegimes: expectedRegimes,
         unavailableBaselineVisible: true,
         heatRowsRemainVisible: 6,
         panelEmbeddedInsideHeatResults: true,
       },
       image: {
-        id: 'fixture-up',
-        src: '/api/visual-analysis/image?id=fixture-up',
-        naturalWidth: 1200,
-        naturalHeight: 768,
-        sourceEvidence: 'research/out/up.png',
+        id: sourceMetadata.viewId,
+        src: expectedImageSrc,
+        naturalWidth: sourcePngDimensions.width,
+        naturalHeight: sourcePngDimensions.height,
+        sourceEvidence: path.relative(projectRoot, sourcePngPath).split(path.sep).join('/'),
+        sourceMetadataEvidence: path.relative(projectRoot, sourceMetadataPath).split(path.sep).join('/'),
         escapeClose: true,
         explicitClose: true,
         absolutePathExposed: false,
       },
       responsive: { viewport: '700x900', documentHorizontalOverflow: false, ...responsiveLayout },
-      screenshots: ['ui-results.png', 'ui-image.png', 'ui-responsive.png'],
+      screenshots: ['ui-running.png', 'ui-results.png', 'ui-image.png', 'ui-responsive.png'],
       requests,
       pageErrors,
     };
     await fs.writeFile(path.join(evidenceRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    console.log(JSON.stringify({ status: 'completed', port, evidence: 'research/out/stage-6/', screenshots: 3, paidModelCalled: false }));
+    console.log(JSON.stringify({
+      status: 'completed',
+      port,
+      evidence: `${path.relative(projectRoot, evidenceRoot).split(path.sep).join('/')}/`,
+      screenshots: 4,
+      paidModelCalled: false,
+      realBackendConcurrencyEvidence: false,
+    }));
   } finally {
     if (browser) await browser.close();
     await server.close();

@@ -75,7 +75,7 @@ create table if not exists bitget_positions (
 
 PNGs live under `data/visual-analysis/<runId>/<viewId>.png`. The file and DB row are durable before the Agent receives `ImageContent`; SQLite stores only controlled relative paths. Reading resolves the registered path and rejects absolute paths, `..` escapes and null bytes. Public snapshots omit `imagePath`, raw model/event payloads and authentication. Credentials and server filesystem locations are redacted from public execution errors. `viewsUsed` is derived from successful PNG tool results, including failed agents that saw an image, but excludes persisted renders cancelled before return.
 
-Use `tests/visual-analysis-store.test.ts` for WAL/old-table isolation, active uniqueness and transactional creation, credential redaction, relative-path round trips and traversal/tamper rejection. Service tests own cancellation/timeout/late evidence and seen-vs-persisted view accounting.
+Use `tests/visual-analysis-store.test.ts` for WAL/old-table isolation, active uniqueness and transactional creation, credential redaction, relative-path round trips and traversal/tamper rejection. Service tests own fixed-5 item concurrency, per-item controllers, cancellation/timeout, abort-detached read/render settlement, late evidence and seen-vs-persisted view accounting. The single-active-run rule still applies; five concurrent items belong to that one run. See [Visual Analysis](./visual-analysis.md) for the worker/finalization contract.
 
 ## Source Workbook Import
 

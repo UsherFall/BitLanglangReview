@@ -47,7 +47,8 @@ describe('VisualAnalysisPanel', () => {
     render(<VisualAnalysisPanel runId="run-ui-1" onActiveChange={onActiveChange} />);
     await flush();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('BTCUSDT', { selector: '.visual-analysis-run-row strong' }).textContent).toBe('BTCUSDT');
+    expect(screen.getByText('BTCUSDT', { selector: '.visual-analysis-active-list li' }).textContent).toBe('BTCUSDT');
+    expect(screen.getByText('1 / 上限 5', { selector: '.visual-analysis-active-summary strong' })).toBeTruthy();
     expect(onActiveChange).toHaveBeenLastCalledWith(true);
     expect(screen.getByText(/单个品种最长 5 分钟/).textContent).toContain('“分析中”表示仍在运行，并非失败');
 
@@ -63,6 +64,8 @@ describe('VisualAnalysisPanel', () => {
     expect(onActiveChange).toHaveBeenLastCalledWith(false);
     expect(screen.getByText('总进度 3/3').textContent).toContain('3/3');
     expect(screen.queryByText(/单个品种最长 5 分钟/)).toBeNull();
+    expect(screen.queryByLabelText('正在分析的品种')).toBeNull();
+    expect(screen.queryByText(/并行分析中/)).toBeNull();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -74,6 +77,40 @@ describe('VisualAnalysisPanel', () => {
     expect(screen.queryByLabelText('AI 行情分析总进度')).toBeNull();
     fireEvent.click(disclosure);
     expect(screen.getByLabelText('AI 行情分析总进度')).toBeTruthy();
+  });
+
+  it('renders every simultaneously running instrument with its fixed worker limit', async () => {
+    const running = uiRunningSnapshot();
+    running.items = ['AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT'].map((instrument, index) => ({
+      id: `active-${index}`,
+      runId: running.run.id,
+      position: index,
+      asset: null,
+      source: 'binance',
+      instrument,
+      origins: ['heat'],
+      status: index === 3 ? 'pending' : 'running',
+      viewsUsed: [],
+    }));
+    running.progress = {
+      ...running.progress,
+      total: 4,
+      running: 3,
+      pending: 1,
+      currentItemId: 'active-0',
+      currentInstrument: 'AAAUSDT',
+      activeItems: running.items.slice(0, 3).map((item) => ({ itemId: item.id, instrument: item.instrument })),
+      itemConcurrencyLimit: 5,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(running)));
+    const { container } = render(<VisualAnalysisPanel runId="run-ui-1" />);
+    await flush();
+
+    expect(screen.getByText('3 / 上限 5', { selector: '.visual-analysis-active-summary strong' })).toBeTruthy();
+    const activeList = screen.getByLabelText('正在分析的品种');
+    expect(activeList.textContent).toBe('AAAUSDTBBBUSDTCCCUSDT');
+    expect(activeList.textContent).not.toContain('DDDUSDT');
+    expect(container.querySelector('.visual-analysis-active-list')?.children).toHaveLength(3);
   });
 
   it('surfaces polling failures and recovers on the next poll', async () => {

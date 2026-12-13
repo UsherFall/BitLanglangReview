@@ -205,6 +205,8 @@ export type VisualAnalysisSnapshot = {
     views: number;
     currentItemId?: string;
     currentInstrument?: string;
+    activeItems: Array<{ itemId: string; instrument: string | null }>;
+    itemConcurrencyLimit: 5;
   };
 };
 

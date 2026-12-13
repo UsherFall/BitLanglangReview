@@ -116,14 +116,24 @@ export function VisualAnalysisPanel({ runId, onActiveChange }: {
                 <span>完成 {snapshot.progress.completed} · 失败 {snapshot.progress.failed} · 不可用 {snapshot.progress.unavailable} · 取消 {snapshot.progress.cancelled}</span>
                 <span>实看视图 {snapshot.progress.views}</span>
               </div>
-              <div className="visual-analysis-run-row">
-                <span>当前 instrument：<strong>{snapshot.progress.currentInstrument ?? '—'}</strong></span>
-                {active && (
+              {active && (
+                <div className="visual-analysis-run-row">
+                  <div className="visual-analysis-active-summary">
+                    <span>并行分析中 <strong>{snapshot.progress.activeItems.length} / 上限 {snapshot.progress.itemConcurrencyLimit}</strong></span>
+                    {snapshot.progress.activeItems.length > 0 ? (
+                      <ul className="visual-analysis-active-list" aria-label="正在分析的品种">
+                        {snapshot.progress.activeItems.map((activeItem) => {
+                          const item = snapshot.items.find((candidate) => candidate.id === activeItem.itemId);
+                          return <li key={activeItem.itemId}>{activeItem.instrument ?? (item ? itemName(item) : activeItem.itemId)}</li>;
+                        })}
+                      </ul>
+                    ) : <span className="visual-analysis-muted">暂无运行中的品种，等待调度…</span>}
+                  </div>
                   <button type="button" className="visual-analysis-cancel" disabled={cancelling} onClick={() => void cancel()}>
                     {cancelling ? '取消中…' : '取消任务'}
                   </button>
-                )}
-              </div>
+                </div>
+              )}
               {active && (
                 <p className="visual-analysis-muted" role="status">
                   多视图分析可能需要数分钟；单个品种最长 5 分钟。“分析中”表示仍在运行，并非失败。

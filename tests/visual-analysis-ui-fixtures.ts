@@ -113,6 +113,8 @@ export function uiVisualSnapshot(status: VisualAnalysisRunStatus = 'partial'): V
       running: 0,
       finished: 3,
       views: 3,
+      activeItems: [],
+      itemConcurrencyLimit: 5,
     },
   };
 }
@@ -144,6 +146,8 @@ export function uiRunningSnapshot(runId = 'run-ui-1'): VisualAnalysisSnapshot {
       views: 0,
       currentItemId: `item-${runId}`,
       currentInstrument: runId === 'run-old' ? 'OLDUSDT' : 'BTCUSDT',
+      activeItems: [{ itemId: `item-${runId}`, instrument: runId === 'run-old' ? 'OLDUSDT' : 'BTCUSDT' }],
+      itemConcurrencyLimit: 5,
     },
   };
 }

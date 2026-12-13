@@ -26,20 +26,20 @@ import {
 } from '../domain/visual-analysis';
 import type { RenderedVisualChart } from './visual-chart-renderer';
 
-export const VISUAL_AGENT_PROMPT_VERSION = 'visual-market-analysis-v1';
+export const VISUAL_AGENT_PROMPT_VERSION = 'visual-market-analysis-v2-speed-zh';
 export const VISUAL_AGENT_TOOL_NAMES = ['get_kline_chart', 'save_market_analysis'] as const;
 export const VISUAL_AGENT_DEFAULT_TIMEOUT_MS = 300_000;
 export const VISUAL_AGENT_MAX_CHART_CALLS = 8;
 export const VISUAL_AGENT_MAX_VIEWS = 6;
 
 export const VISUAL_AGENT_SYSTEM_PROMPT = `You are a single-instrument visual market analysis agent.
-Analyze only the candlestick PNG images returned by get_kline_chart. Do not claim to have seen an image that was not returned to you.
-The host binds source, native instrument, and analysis anchor; you cannot change them. You may choose only timeframe and bars.
-Available timeframes: 1D, 4H, 1H, 15m. bars is any integer from 1 to 500, not a menu of presets.
-Inspect at least two different windows before making a directional judgment. Request more windows only when they add useful visual evidence.
+Analyze only candlestick PNG images returned by get_kline_chart. Never claim to have seen an image that was not returned.
+The host binds source, native instrument, and analysis anchor. Choose only timeframe and any integer bars from 1 to 500; bars is not a preset menu.
+First request one chart for each of 1D, 4H, 1H, and 15m, in that order, unless existing evidence already makes a chart unnecessary. After every chart, decide whether the evidence is sufficient. Once the four base timeframes have evidence, save immediately.
+Each chart call must include a short question (1-240 trimmed characters) naming the visual question it answers. Write every chart question in Simplified Chinese (简体中文), not English. Request an additional view only for a specific unresolved visual ambiguity; do not mechanically zoom every timeframe. At most 6 distinct successful views and 8 chart calls are allowed. Every chart result reports the remaining budget; do not exhaust the budget or rely on a budget error before saving.
 Use only bare-candlestick evidence visible in the images. Do not invent indicators, volume, news, future prices, or numerical confidence.
-Finish by calling save_market_analysis exactly once with a concise summary and exactly one result for each of 1D, 4H, 1H, and 15m.
-Every regime must be up, down, range, or unknown. An unobserved timeframe must be unknown, have no viewIds, and explain that it was not observed or lacks information.
+Finish by calling save_market_analysis exactly once with exactly one result for each of 1D, 4H, 1H, and 15m. Use a summary of at most 3 sentences and 1-2 sentences of evidence per timeframe. Write the summary and every per-timeframe evidence value in Simplified Chinese (简体中文), not English.
+Every regime must be up, down, range, or unknown; keep these structured enum values in English and never translate them. An unobserved timeframe must be unknown, have no viewIds, and explain in Simplified Chinese that it was not observed or lacks information.
 viewIds must come from successful chart results for this instrument and the same timeframe. A directional or range judgment must cite at least one such view.
 After save_market_analysis succeeds, stop. Do not call any other tool.`;
 
@@ -64,14 +64,15 @@ export const GET_KLINE_CHART_PARAMETERS = Type.Object({
     minimum: VISUAL_ANALYSIS_MIN_BARS,
     maximum: VISUAL_ANALYSIS_MAX_BARS,
   }),
+  question: Type.String({ minLength: 1, maxLength: 240 }),
 }, { additionalProperties: false });
 
 export const SAVE_MARKET_ANALYSIS_PARAMETERS = Type.Object({
-  summary: Type.String({ minLength: 1, maxLength: 8_000 }),
+  summary: Type.String({ minLength: 1, maxLength: 1_200 }),
   timeframeResults: Type.Array(Type.Object({
     timeframe: VisualTimeframeSchema,
     regime: VisualRegimeSchema,
-    evidence: Type.String({ minLength: 1, maxLength: 8_000 }),
+    evidence: Type.String({ minLength: 1, maxLength: 600 }),
     viewIds: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
       minItems: 0,
       maxItems: VISUAL_AGENT_MAX_VIEWS,
@@ -97,6 +98,31 @@ export type VisualAgentIdentity = {
   instrument: string;
   anchor: number;
   asset?: string;
+};
+
+export type VisualChartBudget = {
+  maxViews: number;
+  uniqueViewsUsed: number;
+  remainingViews: number;
+  maxChartCalls: number;
+  chartCallsUsed: number;
+  remainingChartCalls: number;
+};
+
+export type VisualAgentTiming = {
+  totalMs: number;
+  modelMs: number;
+  toolMs: number;
+  otherMs: number;
+};
+
+export type VisualAgentRunMetrics = {
+  chartCalls: number;
+  successfulChartCalls: number;
+  budgetRejections: number;
+  viewsUsed: number;
+  saveCalls: number;
+  peakChartConcurrency: 1;
 };
 
 export type VisualChartToolRequest = VisualAgentIdentity & {
@@ -197,6 +223,8 @@ export type VisualAgentRunResult = {
   views: VisualAgentView[];
   toolEvents: VisualAgentToolEvent[];
   assistantMessages: VisualAgentAssistantMessage[];
+  timing: VisualAgentTiming;
+  metrics: VisualAgentRunMetrics;
   usage?: VisualAgentUsage;
   saved?: VisualAgentSavedAnalysis;
   endPayload?: unknown;
@@ -343,19 +371,21 @@ async function resolveVisualModel(
   return model;
 }
 
-type ToolErrorDetails = { ok: false; error: string };
-type ChartToolSuccessDetails = { ok: true; view: VisualAgentView };
+type ChartToolErrorCode = 'invalid_arguments' | 'chart_call_budget' | 'view_budget' | 'cancelled' | 'render_failed';
+type ToolErrorDetails = { ok: false; error: string; code: string; budget?: VisualChartBudget };
+type ChartToolSuccessDetails = { ok: true; view: VisualAgentView; budget: VisualChartBudget };
 type SaveToolSuccessDetails = VisualAgentSavedAnalysis & { ok: true; saved: true; terminate: true };
 
-function toolError(message: string): {
+function toolError(message: string, code = 'tool_error', budget?: VisualChartBudget): {
   content: [{ type: 'text'; text: string }];
   details: ToolErrorDetails;
   isError: true;
 } {
   const safeMessage = redactSensitiveText(message, 4_000);
+  const details: ToolErrorDetails = { ok: false, error: safeMessage, code, ...(budget ? { budget } : {}) };
   return {
-    content: [{ type: 'text', text: safeMessage }],
-    details: { ok: false, error: safeMessage },
+    content: [{ type: 'text', text: budget ? JSON.stringify({ error: safeMessage, code, budget }) : safeMessage }],
+    details,
     isError: true,
   };
 }
@@ -369,24 +399,46 @@ function createChartTool(
   hasCachedChart: VisualAgentRunInput['hasCachedChart'],
 ) {
   let calls = 0;
+  const budget = (): VisualChartBudget => ({
+    maxViews: limits.maxViews,
+    uniqueViewsUsed: views.size,
+    remainingViews: Math.max(0, limits.maxViews - views.size),
+    maxChartCalls: limits.maxCalls,
+    chartCallsUsed: calls,
+    remainingChartCalls: Math.max(0, limits.maxCalls - calls),
+  });
   return defineTool<typeof GET_KLINE_CHART_PARAMETERS, ToolErrorDetails | ChartToolSuccessDetails>({
     name: 'get_kline_chart',
     label: 'Get K-line chart',
-    description: 'Render and persist one bound-instrument bare-candlestick window. Choose any integer bars from 1 to 500. Returns metadata and the actual PNG image.',
+    description: 'Render and persist one bound-instrument bare-candlestick window. Choose any integer bars from 1 to 500 and give a short visual question. Returns the actual PNG and remaining view/call budget.',
     parameters: GET_KLINE_CHART_PARAMETERS,
     executionMode: 'sequential',
     execute: async (_toolCallId, params, signal) => {
       calls += 1;
-      if (!Value.Check(GET_KLINE_CHART_PARAMETERS, params) || !isValidVisualAnalysisBars(params.bars)) {
-        return toolError('Invalid chart arguments: timeframe must be 1D/4H/1H/15m and bars must be an integer from 1 to 500');
+      if (!Value.Check(GET_KLINE_CHART_PARAMETERS, params) || !isValidVisualAnalysisBars(params.bars)
+        || params.question !== params.question.trim()) {
+        return toolError(
+          'Invalid chart arguments: timeframe must be 1D/4H/1H/15m, bars an integer from 1 to 500, and question a trimmed string of 1-240 characters',
+          'invalid_arguments',
+          budget(),
+        );
       }
       if (calls > limits.maxCalls) {
-        return toolError(`Chart call limit ${limits.maxCalls} reached; call save_market_analysis now with unknown for unobserved timeframes`);
+        return toolError(`Chart call limit ${limits.maxCalls} reached; call save_market_analysis now with unknown for unobserved timeframes`, 'chart_call_budget', budget());
       }
-      if (views.size >= limits.maxViews && !hasCachedChart?.({ timeframe: params.timeframe, bars: params.bars })) {
-        return toolError(`View limit ${limits.maxViews} reached; call save_market_analysis now with the views already returned`);
+      if (views.size >= limits.maxViews) {
+        const repeatedObservedWindow = [...views.values()].some((view) => (
+          view.metadata.timeframe === params.timeframe && view.metadata.requestedBars === params.bars
+        ));
+        const durableCachedWindow = hasCachedChart?.({ timeframe: params.timeframe, bars: params.bars }) === true;
+        // A durable PNG left by a cancelled render is not model-observed evidence.
+        // Only a repeat of a window already returned to this Session may bypass
+        // the distinct-view rejection at the cap.
+        if (!repeatedObservedWindow || !durableCachedWindow) {
+          return toolError(`View limit ${limits.maxViews} reached; call save_market_analysis now with the views already returned`, 'view_budget', budget());
+        }
       }
-      if (signal?.aborted || lifecycleSignal.aborted) return toolError('Chart request was cancelled');
+      if (signal?.aborted || lifecycleSignal.aborted) return toolError('Chart request was cancelled', 'cancelled', budget());
 
       try {
         const viewId = randomUUID();
@@ -397,7 +449,7 @@ function createChartTool(
           bars: params.bars,
           signal: lifecycleSignal,
         });
-        if (signal?.aborted || lifecycleSignal.aborted) return toolError('Chart request was cancelled');
+        if (signal?.aborted || lifecycleSignal.aborted) return toolError('Chart request was cancelled', 'cancelled', budget());
         const view = validatePersistedChart(persisted, identity, params.timeframe, params.bars);
         const existing = views.get(view.viewId);
         if (existing) {
@@ -425,16 +477,23 @@ function createChartTool(
           sha256: view.sha256,
           width: view.width,
           height: view.height,
+          budget: budget(),
         };
         return {
           content: [
             { type: 'text' as const, text: JSON.stringify(modelMetadata) },
             { type: 'image' as const, data: persisted.chart.png.toString('base64'), mimeType: 'image/png' },
           ],
-          details: { ok: true, view } satisfies ChartToolSuccessDetails,
+          details: { ok: true, view, budget: budget() } satisfies ChartToolSuccessDetails,
         };
       } catch (error) {
-        return toolError(`get_kline_chart failed: ${safeVisualAgentError(error)}`);
+        const candidateCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        const code: ChartToolErrorCode = signal?.aborted || lifecycleSignal.aborted
+          ? 'cancelled'
+          : candidateCode === 'chart_call_budget' || candidateCode === 'view_budget'
+            ? candidateCode
+            : 'render_failed';
+        return toolError(`get_kline_chart failed: ${safeVisualAgentError(error)}`, code, budget());
       }
     },
   });
@@ -628,6 +687,7 @@ export class PiVisualAgentRunner {
   }
 
   async run(input: VisualAgentRunInput): Promise<VisualAgentRunResult> {
+    const runStartedAt = performance.now();
     const timeoutMs = input.timeoutMs ?? VISUAL_AGENT_DEFAULT_TIMEOUT_MS;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new VisualAgentRunError('agent_error', 'Visual agent timeout must be a positive finite number');
@@ -648,6 +708,9 @@ export class PiVisualAgentRunner {
     const toolEvents: VisualAgentToolEvent[] = [];
     const assistantMessages: VisualAgentAssistantMessage[] = [];
     const seenAssistantMessages = new Set<object>();
+    let modelMs = 0;
+    let toolMs = 0;
+    let assistantStartedAt: number | undefined;
     let saved: VisualAgentSavedAnalysis | undefined;
     let endPayload: unknown;
     let activeTools: string[] = [];
@@ -751,7 +814,16 @@ export class PiVisualAgentRunner {
       throwIfVisualAborted(abortKind);
 
       unsubscribe = session.subscribe((event) => {
-        if (event.type === 'message_end') collectAssistant(event.message);
+        if (event.type === 'message_start' && event.message.role === 'assistant') {
+          assistantStartedAt = performance.now();
+        }
+        if (event.type === 'message_end') {
+          if (event.message.role === 'assistant' && assistantStartedAt !== undefined) {
+            modelMs += Math.max(0, performance.now() - assistantStartedAt);
+            assistantStartedAt = undefined;
+          }
+          collectAssistant(event.message);
+        }
         if (event.type === 'tool_execution_start') {
           toolEvents.push({
             sequence: toolEvents.length + 1,
@@ -763,6 +835,7 @@ export class PiVisualAgentRunner {
         }
         if (event.type === 'tool_execution_end') {
           const result = event.result;
+          if (Number.isFinite(event.durationMs)) toolMs += Math.max(0, event.durationMs ?? 0);
           const content = Array.isArray(result?.content) ? result.content : [];
           const images = content.filter((block: { type?: string }) => block?.type === 'image');
           toolEvents.push({
@@ -834,6 +907,10 @@ export class PiVisualAgentRunner {
         }
       }
       if (promptPromise) await Promise.allSettled([promptPromise]);
+      if (assistantStartedAt !== undefined) {
+        modelMs += Math.max(0, performance.now() - assistantStartedAt);
+        assistantStartedAt = undefined;
+      }
       unsubscribe?.();
       if (session) await session.dispose();
       clearTimeout(timeout);
@@ -849,6 +926,26 @@ export class PiVisualAgentRunner {
         responseModel: lastAssistant.responseModel,
       };
     }
+    const totalMs = Math.max(0, performance.now() - runStartedAt);
+    const timing: VisualAgentTiming = {
+      totalMs,
+      modelMs,
+      toolMs,
+      otherMs: Math.max(0, totalMs - modelMs - toolMs),
+    };
+    const chartStarts = toolEvents.filter((event) => event.phase === 'start' && event.toolName === 'get_kline_chart');
+    const chartEnds = toolEvents.filter((event) => event.phase === 'end' && event.toolName === 'get_kline_chart');
+    const metrics: VisualAgentRunMetrics = {
+      chartCalls: chartStarts.length,
+      successfulChartCalls: chartEnds.filter((event) => !event.isError).length,
+      budgetRejections: chartEnds.filter((event) => {
+        const details = event.details as { code?: unknown } | undefined;
+        return details?.code === 'chart_call_budget' || details?.code === 'view_budget';
+      }).length,
+      viewsUsed: views.size,
+      saveCalls: toolEvents.filter((event) => event.phase === 'start' && event.toolName === 'save_market_analysis').length,
+      peakChartConcurrency: 1,
+    };
     return {
       status,
       error: runError,
@@ -865,6 +962,8 @@ export class PiVisualAgentRunner {
       views: [...views.values()].map((view) => ({ ...view, metadata: { ...view.metadata } })),
       toolEvents,
       assistantMessages,
+      timing,
+      metrics,
       usage: aggregateVisualUsage(assistantMessages),
       saved,
       endPayload: safeEvidenceValue(endPayload),

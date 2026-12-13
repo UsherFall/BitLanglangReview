@@ -19,14 +19,17 @@ import {
 } from '../src/server/pi-visual-agent';
 import { VisualChartRenderer, visualPngDimensions } from '../src/server/visual-chart-renderer';
 
-const RESEARCH_DIR = path.resolve('.trellis/tasks/12-12-selection-visual-market-analysis/research');
-const OUTPUT_ROOT = path.join(RESEARCH_DIR, 'out', 'stage-4');
-const EVIDENCE_PATH = path.join(RESEARCH_DIR, 'visual-analysis-smoke-evidence.json');
+// Explicit evidence root for reproducible smoke runs; the default belongs to this task and is gitignored.
+const RESEARCH_DIR = path.resolve(process.env.VISUAL_ANALYSIS_EVIDENCE_DIR
+  ?? '.trellis/tasks/12-12-visual-agent-efficiency-tuning/research/out/smoke');
+const OUTPUT_ROOT = RESEARCH_DIR;
+const EVIDENCE_PATH = path.join(RESEARCH_DIR, 'latest-smoke-evidence.json');
 const ANCHOR = Date.UTC(2026, 5, 15, 12, 5);
 const LEGACY_PRESET_BARS = new Set([20, 30, 50, 60, 90, 100, 120, 150, 180, 200, 240, 300, 360, 500]);
 const SMOKE_INSTRUCTIONS = `This is a real vision protocol spike. Autonomously request at least two different (timeframe, bars) windows before saving.
 Choose arbitrary integer bar sizes, not legacy preset sizes 20, 30, 50, 60, 90, 100, 120, 150, 180, 200, 240, 300, 360, or 500.
-Inspect the actual returned PNGs and cite their returned viewIds in the matching timeframe results. Use unknown for every timeframe you do not observe.`;
+Inspect the actual returned PNGs and cite their returned viewIds in the matching timeframe results. Use unknown for every timeframe you do not observe.
+Write every chart question, the summary, and every timeframe evidence in Simplified Chinese; keep regime values as up/down/range/unknown.`;
 
 function deterministicBtcFixture(request: VisualChartToolRequest): VisualChartRenderInput {
   const step = timeframeMs(request.timeframe);
@@ -78,6 +81,10 @@ function relativeResearchPath(filePath: string): string {
 
 async function writeJson(filePath: string, value: unknown): Promise<void> {
   await fs.writeFile(filePath, `${JSON.stringify(safeEvidenceValue(value), null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+}
+
+function containsHanCharacter(value: unknown): value is string {
+  return typeof value === 'string' && /\p{Script=Han}/u.test(value);
 }
 
 function successfulNonPresetWindows(result: VisualAgentRunResult): Array<{ timeframe: string; bars: number }> {
@@ -157,6 +164,7 @@ async function main(): Promise<void> {
     });
 
     const windows = successfulNonPresetWindows(result);
+    const chartStarts = result.toolEvents.filter((event) => event.phase === 'start' && event.toolName === 'get_kline_chart');
     const chartEnds = result.toolEvents.filter((event) => event.phase === 'end' && event.toolName === 'get_kline_chart' && !event.isError);
     const saveEnds = result.toolEvents.filter((event) => event.phase === 'end' && event.toolName === 'save_market_analysis' && !event.isError);
     const auditedViews = await auditPersistedViews(result.views);
@@ -174,6 +182,24 @@ async function main(): Promise<void> {
         && event.contentTypes.includes('image') === true
         && event.imageCount === 1
         && (event.imageBytes?.[0] ?? 0) > 0
+      )),
+      dynamicBudgetVisible: chartEnds.length >= 2 && chartEnds.every((event) => {
+        try {
+          const text = JSON.parse(event.text ?? '{}') as { budget?: { remainingViews?: number; remainingChartCalls?: number } };
+          return typeof text.budget?.remainingViews === 'number' && typeof text.budget.remainingChartCalls === 'number';
+        } catch {
+          return false;
+        }
+      }),
+      timingAndMetricsCaptured: result.timing.totalMs >= 0 && result.metrics.chartCalls === chartEnds.length,
+      shortStructuredOutput: (result.saved?.analysis.summary.length ?? Number.POSITIVE_INFINITY) <= 1_200
+        && (result.saved?.analysis.timeframeResults.every((timeframe) => timeframe.evidence.length <= 600) ?? false),
+      // Post-run smoke evidence only: production save remains schema/ownership based, never a language retry loop.
+      chineseSummary: containsHanCharacter(result.saved?.analysis.summary),
+      chineseEvidence: result.saved?.analysis.timeframeResults.length === VISUAL_ANALYSIS_TIMEFRAMES.length
+        && result.saved.analysis.timeframeResults.every((timeframe) => containsHanCharacter(timeframe.evidence)),
+      chineseChartQuestions: chartStarts.length >= 2 && chartStarts.every((event) => (
+        containsHanCharacter((event.args as { question?: unknown } | undefined)?.question)
       )),
       originalPngsVerified: auditedViews.length >= 2 && auditedViews.every((view) => view.verified),
       structuredSaveTerminated: saveEnds.length === 1 && saveEnds[0].terminate === true && result.endPayload !== undefined,
@@ -240,6 +266,8 @@ async function main(): Promise<void> {
     assistantMessages: result?.assistantMessages ?? [],
     endPayload: result?.endPayload,
     savedAnalysis: result?.saved,
+    timing: result?.timing,
+    metrics: result?.metrics,
     savedPayloadRef,
     usage: result?.usage,
     modelFallbackMessage: result?.modelFallbackMessage,

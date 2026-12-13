@@ -2599,6 +2599,29 @@ label,
   color: #e6edf3;
 }
 
+.visual-analysis-active-summary {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.visual-analysis-active-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #dbeafe;
+}
+
+.visual-analysis-active-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .visual-analysis-cancel {
   border-color: #9f4248;
   background: #3b2026;

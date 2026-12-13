@@ -37,6 +37,13 @@ function usage(): VisualAgentUsage {
   };
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 function toView(persisted: PersistedVisualChart): VisualAgentView {
   return {
     viewId: persisted.chart.metadata.viewId,
@@ -84,6 +91,8 @@ function baseResult(overrides: Partial<VisualAgentRunResult> = {}): VisualAgentR
     views: [],
     toolEvents: [],
     assistantMessages: [{ provider: 'fake', model: 'vision', text: 'raw assistant text', textBlocks: ['raw assistant text'], stopReason: 'stop', usage: usage() }],
+    timing: { totalMs: 20, modelMs: 14, toolMs: 5, otherMs: 1 },
+    metrics: { chartCalls: 0, successfulChartCalls: 0, budgetRejections: 0, viewsUsed: 0, saveCalls: 0, peakChartConcurrency: 1 },
     usage: usage(),
     ...overrides,
   };
@@ -119,7 +128,7 @@ function failedResult(code: string, message: string, calls: PersistedVisualChart
   });
 }
 
-type HarnessOptions = Partial<Pick<VisualAnalysisServiceOptions, 'itemTimeoutMs' | 'runTimeoutMs' | 'maxViewsPerItem' | 'maxChartCallsPerItem'>> & {
+type HarnessOptions = Partial<Pick<VisualAnalysisServiceOptions, 'itemTimeoutMs' | 'runTimeoutMs' | 'maxViewsPerItem' | 'maxChartCallsPerItem' | 'baselineMappings'>> & {
   run: (input: VisualAgentRunInput) => Promise<VisualAgentRunResult>;
   read?: (request: VisualCandleWindowRequest) => Promise<ReturnType<typeof windowFor>>;
 };
@@ -189,6 +198,7 @@ function harness(options: HarnessOptions) {
     runTimeoutMs: options.runTimeoutMs,
     maxViewsPerItem: options.maxViewsPerItem,
     maxChartCallsPerItem: options.maxChartCallsPerItem,
+    baselineMappings: options.baselineMappings,
   });
   systems.push({ service, directory });
   return { service, store, read, render, run, dispose, directory };
@@ -282,47 +292,174 @@ describe('VisualAnalysisRunService', () => {
     expect(context.store.listEvents(created.run.id).filter((event) => event.itemId === item.id && event.type === 'agent_tool')).toHaveLength(4);
   });
 
-  it('rejects concurrent creation and cancellation never starts another heat or baseline item', async () => {
+  it('runs exactly five item workers and starts the sixth only after one slot is released', async () => {
+    const instruments = Array.from({ length: 6 }, (_, index) => `ITEM${index}USDT`);
+    const gates = new Map(instruments.map((instrument) => [instrument, deferred()]));
+    const started: string[] = [];
+    const fiveStarted = deferred();
+    let active = 0;
+    let observedPeak = 0;
+    const context = harness({
+      baselineMappings: () => [],
+      run: async (input) => {
+        started.push(input.instrument);
+        active += 1;
+        observedPeak = Math.max(observedPeak, active);
+        expect(observedPeak).toBeLessThanOrEqual(5);
+        if (started.length === 5) fiveStarted.resolve();
+        try {
+          await gates.get(input.instrument)!.promise;
+          return await completeNormally(input);
+        } finally {
+          active -= 1;
+        }
+      },
+    });
+    const created = await context.service.createRun({
+      source: 'okx', anchor, heatLimit: 10, heatRows: instruments.map(heatRow),
+    });
+    await fiveStarted.promise;
+    expect(started).toEqual(instruments.slice(0, 5));
+    const running = context.service.getRunSnapshot(created.run.id)!;
+    expect(running.progress.running).toBe(5);
+    expect(running.progress.activeItems.map((item) => item.instrument)).toEqual(instruments.slice(0, 5));
+    expect(running.progress.currentInstrument).toBe(instruments[0]);
+    expect(running.progress.itemConcurrencyLimit).toBe(5);
+
+    gates.get(instruments[0])!.resolve();
+    await vi.waitFor(() => expect(started).toContain(instruments[5]));
+    expect(started).toEqual(instruments);
+    expect(observedPeak).toBe(5);
+    for (const instrument of instruments.slice(1)) gates.get(instrument)!.resolve();
+    await context.service.waitForIdle();
+
+    const snapshot = context.service.getRunSnapshot(created.run.id)!;
+    expect(snapshot.run.status).toBe('completed');
+    expect(snapshot.run.usage?.totalTokens).toBe(90);
+    expect(snapshot.progress.activeItems).toEqual([]);
+    for (const item of snapshot.items) {
+      expect(item.status).toBe('completed');
+      expect(item.viewsUsed).toHaveLength(1);
+      const view = snapshot.views.find((candidate) => candidate.id === item.viewsUsed[0]);
+      expect(view).toMatchObject({ itemId: item.id, instrument: item.instrument, timeframe: '15m', requestedBars: 17 });
+      expect(context.service.readImage(view!.id)?.png.length).toBeGreaterThan(0);
+    }
+    const events = context.store.listEvents(created.run.id);
+    expect(events.find((event) => event.type === 'run_started')?.payload).toMatchObject({ itemConcurrencyLimit: 5 });
+    expect(events.find((event) => event.type === 'run_finished')?.payload).toMatchObject({ peakItemConcurrency: 5, itemConcurrencyLimit: 5 });
+    expect(events.find((event) => event.type === 'item_finished' && event.itemId === snapshot.items[0].id)?.payload)
+      .toMatchObject({ activeItemCount: 4, itemConcurrencyLimit: 5 });
+    const session = events.find((event) => event.type === 'agent_session');
+    expect(session?.payload).toMatchObject({ timing: { totalMs: 20, modelMs: 14, toolMs: 5, otherMs: 1 }, metrics: { peakChartConcurrency: 1 } });
+  });
+
+  it('cancels all five active items, preserves late evidence, and never starts the sixth', async () => {
     const instruments: string[] = [];
-    let secondStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { secondStarted = resolve; });
-    const context = harness({ run: async (input) => {
-      instruments.push(input.instrument);
-      if (input.instrument === 'AAAUSDT') return completeNormally(input);
-      if (input.instrument === 'BBBUSDT') {
-        secondStarted?.();
+    const fiveStarted = deferred();
+    const order: string[] = [];
+    const context = harness({
+      baselineMappings: () => [],
+      run: async (input) => {
+        instruments.push(input.instrument);
+        if (instruments.length === 5) fiveStarted.resolve();
         return new Promise<VisualAgentRunResult>((resolve) => {
           input.signal?.addEventListener('abort', () => {
             setTimeout(() => resolve(baseResult({
               status: 'cancelled',
               error: { code: 'cancelled', message: 'cancelled' },
-              assistantMessages: [{ provider: 'fake', model: 'vision', text: 'late cancellation evidence', textBlocks: ['late cancellation evidence'], stopReason: 'aborted', usage: usage() }],
-              toolEvents: [{ sequence: 1, phase: 'end', toolCallId: 'late-call', toolName: 'get_kline_chart', isError: true }],
+              assistantMessages: [{ provider: 'fake', model: 'vision', text: `late ${input.instrument}`, textBlocks: [`late ${input.instrument}`], stopReason: 'aborted', usage: usage() }],
+              toolEvents: [{ sequence: 1, phase: 'end', toolCallId: `late-${input.instrument}`, toolName: 'get_kline_chart', isError: true }],
             })), 5);
           }, { once: true });
         });
-      }
-      throw new Error('A new item started after cancellation');
-    } });
-    const created = await context.service.createRun({
-      source: 'okx', anchor, heatLimit: 5, heatRows: [heatRow('AAAUSDT'), heatRow('BBBUSDT'), heatRow('CCCUSDT')],
+      },
     });
-    await started;
+    const appendEvent = context.store.appendEvent.bind(context.store);
+    vi.spyOn(context.store, 'appendEvent').mockImplementation((event) => {
+      order.push(event.type);
+      appendEvent(event);
+    });
+    context.dispose.mockImplementation(async () => { order.push('renderer_dispose'); });
+    const rows = ['AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT', 'EEEUSDT', 'FFFUSDT'].map(heatRow);
+    const created = await context.service.createRun({ source: 'okx', anchor, heatLimit: 10, heatRows: rows });
+    await fiveStarted.promise;
+    expect(context.service.getRunSnapshot(created.run.id)?.progress).toMatchObject({ running: 5, pending: 1, itemConcurrencyLimit: 5 });
     await expect(context.service.createRun({ source: 'okx', anchor, heatLimit: 5, heatRows: [] })).rejects.toThrow(VisualAnalysisActiveRunError);
+
     context.service.cancelRun(created.run.id);
     await context.service.waitForIdle();
 
     const snapshot = context.service.getRunSnapshot(created.run.id)!;
-    expect(instruments).toEqual(['AAAUSDT', 'BBBUSDT']);
+    expect(instruments).toEqual(['AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT', 'EEEUSDT']);
     expect(snapshot.run.status).toBe('cancelled');
-    expect(snapshot.items[0].status).toBe('completed');
-    expect(snapshot.items[0].analysis?.summary).toContain('Fake runner');
-    expect(snapshot.items[1].status).toBe('cancelled');
-    expect(snapshot.items.slice(2).every((item) => item.status === 'cancelled')).toBe(true);
-    await vi.waitFor(() => {
-      expect(context.store.getItem(snapshot.items[1].id)?.rawText[0]?.text).toBe('late cancellation evidence');
+    expect(snapshot.items.every((item) => item.status === 'cancelled')).toBe(true);
+    expect(snapshot.progress.activeItems).toEqual([]);
+    expect(context.store.getItem(snapshot.items[1].id)?.rawText[0]?.text).toBe('late BBBUSDT');
+    const events = context.store.listEvents(created.run.id);
+    expect(events.filter((event) => event.itemId === snapshot.items[1].id && event.type === 'agent_tool')).toHaveLength(1);
+    const runFinished = order.lastIndexOf('run_finished');
+    expect(runFinished).toBeGreaterThan(order.lastIndexOf('agent_tool'));
+    expect(order.indexOf('renderer_dispose')).toBeGreaterThan(runFinished);
+  });
+
+  it('waits for an aborted in-flight render before finalize and Renderer dispose', async () => {
+    const renderStarted = deferred();
+    const releaseRender = deferred();
+    const order: string[] = [];
+    const context = harness({
+      baselineMappings: () => [],
+      run: async (input) => {
+        const chart = chartCall(input, '15m', 17);
+        void chart.catch(() => undefined);
+        await renderStarted.promise;
+        return new Promise<VisualAgentRunResult>((resolve) => {
+          const finish = () => resolve(baseResult({
+            status: 'cancelled',
+            error: { code: 'cancelled', message: 'cancelled during rendering' },
+          }));
+          if (input.signal?.aborted) finish();
+          else input.signal?.addEventListener('abort', finish, { once: true });
+        });
+      },
     });
-    expect(context.store.listEvents(created.run.id).filter((event) => event.itemId === snapshot.items[1].id && event.type === 'agent_tool')).toHaveLength(1);
+    const defaultRender = context.render.getMockImplementation();
+    if (!defaultRender) throw new Error('Missing default renderer fixture');
+    context.render.mockImplementation(async (input) => {
+      renderStarted.resolve();
+      await releaseRender.promise;
+      const chart = await defaultRender(input);
+      // Stands for render()'s internal finally/page.close completion.
+      order.push('render_settled');
+      return chart;
+    });
+    context.dispose.mockImplementation(async () => { order.push('renderer_dispose'); });
+    const appendEvent = context.store.appendEvent.bind(context.store);
+    vi.spyOn(context.store, 'appendEvent').mockImplementation((event) => {
+      if (event.type === 'run_finished') order.push('run_finished');
+      appendEvent(event);
+    });
+
+    const created = await context.service.createRun({
+      source: 'okx', anchor, heatLimit: 5, heatRows: [heatRow('INFLIGHTUSDT')],
+    });
+    await renderStarted.promise;
+    context.service.cancelRun(created.run.id);
+    await vi.waitFor(() => {
+      expect(context.store.listEvents(created.run.id).some((event) => event.type === 'agent_session')).toBe(true);
+    });
+    await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+
+    // Agent evidence may be durable, but the run is not final while its Page is alive.
+    expect(order).not.toContain('run_finished');
+    expect(context.dispose).not.toHaveBeenCalled();
+    releaseRender.resolve();
+    await context.service.waitForIdle();
+
+    expect(context.service.getRunSnapshot(created.run.id)?.run.status).toBe('cancelled');
+    expect(context.store.listViews(created.run.id)).toHaveLength(0);
+    expect(order.indexOf('render_settled')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('run_finished')).toBeGreaterThan(order.indexOf('render_settled'));
+    expect(order.indexOf('renderer_dispose')).toBeGreaterThan(order.indexOf('run_finished'));
   });
 
   it('saves through the real service when work finishes after 120 seconds but within the default item budget', async () => {
@@ -395,23 +532,27 @@ describe('VisualAnalysisRunService', () => {
     expect(snapshot.run.status).toBe('partial');
   });
 
-  it('enforces the whole-run timeout and leaves unstarted items explicitly cancelled', async () => {
+  it('enforces the whole-run timeout across five active items and leaves the sixth cancelled', async () => {
     const instruments: string[] = [];
-    const context = harness({ runTimeoutMs: 30, itemTimeoutMs: 1000, run: async (input) => {
-      instruments.push(input.instrument);
-      return new Promise<VisualAgentRunResult>((resolve) => {
-        input.signal?.addEventListener('abort', () => resolve(baseResult({ status: 'cancelled', error: { code: 'cancelled', message: 'aborted' } })), { once: true });
-      });
-    } });
-    const created = await context.service.createRun({
-      source: 'okx', anchor, heatLimit: 5, heatRows: [heatRow('AAAUSDT'), heatRow('BBBUSDT')],
+    const rows = Array.from({ length: 6 }, (_, index) => heatRow(`TIMEOUT${index}USDT`));
+    const context = harness({
+      baselineMappings: () => [],
+      runTimeoutMs: 30,
+      itemTimeoutMs: 1000,
+      run: async (input) => {
+        instruments.push(input.instrument);
+        return new Promise<VisualAgentRunResult>((resolve) => {
+          input.signal?.addEventListener('abort', () => resolve(baseResult({ status: 'cancelled', error: { code: 'cancelled', message: 'aborted' } })), { once: true });
+        });
+      },
     });
+    const created = await context.service.createRun({ source: 'okx', anchor, heatLimit: 10, heatRows: rows });
     await context.service.waitForIdle();
     const snapshot = context.service.getRunSnapshot(created.run.id)!;
 
-    expect(instruments).toEqual(['AAAUSDT']);
-    expect(snapshot.items[0]).toMatchObject({ status: 'failed', errorCode: 'run_timeout' });
-    expect(snapshot.items.slice(1).every((item) => item.status === 'cancelled' && item.errorCode === 'run_timeout')).toBe(true);
+    expect(instruments).toEqual(rows.slice(0, 5).map((row) => row.instrument));
+    expect(snapshot.items.slice(0, 5).every((item) => item.status === 'failed' && item.errorCode === 'run_timeout')).toBe(true);
+    expect(snapshot.items[5]).toMatchObject({ status: 'cancelled', errorCode: 'run_timeout' });
     expect(snapshot.run.status).toBe('failed');
     expect(snapshot.run.error).toContain('30ms');
   });
@@ -511,24 +652,32 @@ describe('VisualAnalysisRunService', () => {
     expect(context.service.getRunSnapshot(created.run.id)!.progress.views).toBe(0);
   });
 
-  it('cancels the active runner and releases resources on service shutdown', async () => {
-    let aborted = false;
-    let markStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { markStarted = resolve; });
-    const context = harness({ run: async (input) => {
-      markStarted?.();
-      return new Promise<VisualAgentRunResult>((resolve) => {
-        input.signal?.addEventListener('abort', () => {
-          aborted = true;
-          resolve(baseResult({ status: 'cancelled', error: { code: 'cancelled', message: 'shutdown' } }));
-        }, { once: true });
-      });
-    } });
-    await context.service.createRun({ source: 'okx', anchor, heatLimit: 5, heatRows: [heatRow('AAAUSDT')] });
-    await started;
+  it('shutdown aborts and awaits every active item before releasing resources', async () => {
+    const aborted = new Set<string>();
+    const fiveStarted = deferred();
+    const started: string[] = [];
+    const rows = Array.from({ length: 5 }, (_, index) => heatRow(`SHUTDOWN${index}USDT`));
+    const context = harness({
+      baselineMappings: () => [],
+      run: async (input) => {
+        started.push(input.instrument);
+        if (started.length === 5) fiveStarted.resolve();
+        return new Promise<VisualAgentRunResult>((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            aborted.add(input.instrument);
+            setTimeout(() => resolve(baseResult({ status: 'cancelled', error: { code: 'cancelled', message: 'shutdown' } })), 5);
+          }, { once: true });
+        });
+      },
+    });
+    const created = await context.service.createRun({ source: 'okx', anchor, heatLimit: 5, heatRows: rows });
+    await fiveStarted.promise;
+    const appendEvent = vi.spyOn(context.store, 'appendEvent');
     await context.service.dispose();
 
-    expect(aborted).toBe(true);
+    expect(aborted.size).toBe(5);
+    expect(appendEvent.mock.calls.some(([event]) => event.type === 'run_finished'
+      && (event.payload as { status?: string }).status === 'cancelled')).toBe(true);
     expect(context.dispose).toHaveBeenCalled();
     await expect(context.service.createRun({ source: 'okx', anchor, heatLimit: 5, heatRows: [] })).rejects.toMatchObject({ code: 'closed' });
   });

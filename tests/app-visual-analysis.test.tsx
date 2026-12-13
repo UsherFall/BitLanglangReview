@@ -90,7 +90,7 @@ describe('App visual-analysis integration', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/visual-analysis/cancel')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: '选品' }));
     await waitFor(() => expect(screen.getByLabelText('AI 行情分析面板')).toBeTruthy());
-    expect(screen.getByText('BTCUSDT', { selector: '.visual-analysis-run-row strong' })).toBeTruthy();
+    expect(screen.getByText('BTCUSDT', { selector: '.visual-analysis-active-list li' })).toBeTruthy();
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/visual-analysis/runs')).toHaveLength(1);
   });
 
