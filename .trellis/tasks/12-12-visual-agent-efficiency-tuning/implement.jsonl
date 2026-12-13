@@ -1,0 +1,10 @@
+{"file":".trellis/spec/server/index.md","reason":"Server layer ownership and boundary conventions for the visual-analysis service and runner."}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"Visual Analysis Store WAL, single-active-run, PNG durability, view ownership, and cancellation contracts that must survive 5-way item concurrency."}
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend layer boundaries and verification routing for the multi-running-item panel change."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Embedded Visual Analysis Run layout, polling, original-image, and accessibility contracts."}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Keep run state server-owned and preserve the existing React polling/state model."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Vitest expectations, existing test-environment failures, and UI regression requirements."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace additive progress fields from Service snapshots through API types to the panel without changing persistence semantics."}
+{"file":".trellis/tasks/12-12-visual-agent-efficiency-tuning/research/performance-and-context.md","reason":"Measured baseline, confirmed 5-concurrency and bars decisions, real corpus location, Pi prompt/Skill/AGENTS findings, and environment caveats."}
+{"file":".trellis/tasks/archive/2026-12/12-12-selection-visual-market-analysis/research/final-status.md","reason":"Previous prototype's verified behavior and known limitations that this optimization must preserve."}
+{"file":".trellis/tasks/archive/2026-12/12-12-selection-visual-market-analysis/research/verification-stage-5.md","reason":"Detailed Store/Service/API cancellation, budget, persistence, and late-evidence regression anchors."}

@@ -1,0 +1,9 @@
+{"file":".trellis/spec/server/index.md","reason":"Check that concurrency and runner changes preserve server module boundaries."}
+{"file":".trellis/spec/server/persistence-and-imports.md","reason":"Audit single-active-run, WAL, per-item view ownership, durable images, cancellation, and late evidence under concurrent workers."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify the multi-running-item UI retains embedded layout, polling, dialog, and image-review behavior."}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Verify no duplicate browser-owned run state or global store is introduced."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Apply the project's UI test rules and distinguish existing test-environment failures from regressions."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Check API/UI additive fields and persisted events across the full data flow."}
+{"file":".trellis/tasks/12-12-visual-agent-efficiency-tuning/research/performance-and-context.md","reason":"Compare implementation and measurements against the agreed speed-only scope, fixed 5 concurrency, bars cap, and Pi resource decision."}
+{"file":".trellis/tasks/archive/2026-12/12-12-selection-visual-market-analysis/research/final-status.md","reason":"Use the previous prototype's final verified state as the compatibility baseline."}
+{"file":".trellis/tasks/archive/2026-12/12-12-selection-visual-market-analysis/research/verification-real-item-timeout.md","reason":"Ensure the 300-second item timeout and real-save behavior are not weakened to manufacture a speedup."}
