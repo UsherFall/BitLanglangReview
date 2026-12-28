@@ -1,8 +1,10 @@
 # Market Heat (市场热度)
 
+> **12/28 update**: the trade-review detail header's「热度」button has been replaced by an inline 资金面 title-row badge (`当前热度：…`, see `capital-flow.md`). `MarketHeatPanel` / `GET /api/market-heat` remain in the codebase but App no longer mounts them in the trade detail; the 选品 path (`GET /api/scan?method=heat`, `HeatScanResults`) still uses `MarketHeatService`. The contracts below remain accurate for that scan path and the unmounted panel/route.
+
 ## 1. Scope / Trigger
 
-The review detail header「热度」button opens a floating panel that answers "当时市场场子热不热" for a trade's entry/exit anchor. Historical tickers are never persisted, so the reading is computed from **candles around the anchor**, not from live ticker history.
+The old review detail header「热度」button opened a floating panel that answered "当时市场场子热不热" for a trade's entry anchor; that review entry is now 资金面. Historical tickers are never persisted, so the market-temperature reading is computed from **candles around the anchor**, not from live ticker history.
 
 Covers `src/domain/market-heat.ts` (pure types/tier/normalizer/constants), `src/server/market-heat-service.ts`, the `GET /api/market-heat` route in `src/server/scan-routes.ts`, and `src/ui/MarketHeatPanel.tsx` (plus the `热度` toggle in the trade/bitget detail header in `App.tsx`). The same service also backs the coin-scan `GET /api/scan?method=heat` route in `scan-routes.ts`, whose `HeatScanPayload` wraps `MarketHeatResult` with the scan context (`source`, `anchor`, `scannedAt`, optional `snapshotWarning`); that envelope and its persisted snapshot are documented here and in `coin-scan.md`.
 

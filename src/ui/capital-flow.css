@@ -1,0 +1,78 @@
+/* 资金面 — compact title-row status. This file intentionally carries no
+   timeframe/button sizing or floating-stack overrides: the trade header keeps
+   its original dimensions and the status appears beside the instrument name. */
+.detail-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 4px;
+}
+
+.detail-title-line h1 {
+  margin-bottom: 0;
+}
+
+.capital-flow-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 8px;
+  border: 1px solid #303844;
+  border-radius: 999px;
+  background: #11161d;
+  color: #8b949e;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.capital-flow-badge b {
+  font-weight: 700;
+}
+
+.capital-flow-badge.hot {
+  border-color: #3f7a5b;
+  background: #101a15;
+}
+
+.capital-flow-badge.hot b {
+  color: #4ade80;
+}
+
+.capital-flow-badge.warming {
+  border-color: #365c55;
+  background: #101917;
+}
+
+.capital-flow-badge.warming b {
+  color: #86e7b8;
+}
+
+.capital-flow-badge.cooling {
+  border-color: #5c4b24;
+  background: #1b1710;
+}
+
+.capital-flow-badge.cooling b {
+  color: #fbbf24;
+}
+
+.capital-flow-badge.cold {
+  border-color: #6b2b38;
+  background: #1c1114;
+}
+
+.capital-flow-badge.cold b {
+  color: #fb7185;
+}
+
+.capital-flow-badge.neutral b {
+  color: #b7c0ca;
+}
+
+.capital-flow-badge.loading,
+.capital-flow-badge.unavailable {
+  color: #6e7681;
+}

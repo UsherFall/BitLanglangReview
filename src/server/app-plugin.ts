@@ -30,6 +30,8 @@ import { CandlestickService } from './candlestick-service';
 import { registerCandleRoutes, registerDrawingRoutes, type ChartRoutesDependencies } from './chart-routes';
 import { CoinScanService } from './coin-scan-service';
 import { CandlestickStore } from './candlestick-store';
+import { CapitalFlowService } from './capital-flow-service';
+import { registerCapitalFlowRoutes } from './capital-flow-routes';
 import { DrawingStore } from './drawing-store';
 import { FreeReplaySessionStore } from './free-replay-session-store';
 import { registerFreeReplayInstrumentRoutes, registerFreeReplaySessionRoutes } from './free-replay-routes';
@@ -172,6 +174,13 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
         sync: () => runBcoinSync(bcoinDataDir()),
         syncedAt: () => bcoinDataSyncedAt(),
       });
+
+      // 资金面 feeds the review-detail panel from two keyless public series
+      // (DefiLlama USDT+USDC supply and Alternative.me F&G). It is derived on
+      // demand and never persisted; registration stays before visual analysis
+      // so that the existing "visual last" route order remains intact.
+      const capitalFlowService = new CapitalFlowService();
+      registerCapitalFlowRoutes(server, { getFlow: (anchor) => capitalFlowService.getFlow(anchor) });
 
       // Visual analysis is deliberately appended after every existing route.
       // Constructing the Renderer does not launch Chromium; its first render does.

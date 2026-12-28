@@ -202,8 +202,12 @@ Which instrument classes an **Instrument Scan** covers at all: crypto, indices, 
 _Avoid_: unsupported-market filter, silent drop
 
 **市场温度 (Market Temperature)**:
-A five-tier heat reading of the market at a review anchor, shown in a panel (「热度」) on the trade/bitget detail header. It answers whether the 场子 was hot or cold when a **Trade** was entered/exited: the temperature is synthesized from the breadth (share of pool members up) and the pool's median 24h change, into 热市/偏热/中性/偏冷/冷市. The thresholds are calibration constants, not user-adjustable per reading.
+A five-tier heat reading of the market at a review anchor, shown in the 选品「热度」results, synthesized from the breadth (share of pool members up) and the pool's median 24h change into 热市/偏热/中性/偏冷/冷市. The thresholds are calibration constants, not user-adjustable per reading. It measures **price breadth**, not money flow; the trade-review detail header's old「热度」entry has been replaced by **资金面 (Capital Flow)**.
 _Avoid_: 大盘指数, 市场情绪打分
+
+**资金面 (Capital Flow)**:
+The always-visible compact reading in the trade title row (「当前热度：偏冷/降温/…」), replacing the old trade-review「热度」button. It auto-loads at a **Trade's** entry anchor from USDT+USDC circulating-supply net issuance over 1D / 7D / 30D (DefiLlama) plus Alternative.me Fear & Greed, without API keys or persistence; the supporting numbers are in its hover title. Daily values are UTC 00:00 (08:00 Beijing) and are aligned to the last complete day at or before the entry; the directional tier is 偏热 / 偏冷 / 降温 / 回暖 / 中性, derived from the signs of the 7D and 30D net-issuance percentages. It answers whether stablecoin buying power is expanding, not whether 大饼 is rising.
+_Avoid_: 大饼方向, 全市场净流入, 市场温度
 
 **Market Heat Pool** (热度标的池):
 The universe a **Market Temperature** reading covers: the Binance USDT-M perpetuals with the largest current 24h quote volume (top ~80) after the **Scan Pool Policy** and **Session Gating** have dropped non-covered classes and closed **TradFi Instruments**, plus the reviewed **Trade's** instrument forced in by base-asset normalization (OKX `BTC-USDT-SWAP` and Bitget/Binance `BTCUSDT` map to the same Binance symbol). A pool member without a 24h history at the anchor (listed later) is skipped and reported, not counted flat.

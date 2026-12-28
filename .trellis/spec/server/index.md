@@ -12,6 +12,7 @@ Guidance for `src/server`, the local Vite middleware and persistence layer.
 | [Market Data](./market-data.md) | Changing OKX instruments, candlestick fetching, or cache behavior |
 | [Instrument Scan](./coin-scan.md) | Adding or changing the 选品 scan endpoint, service, or shrink algorithm |
 | [Market Heat](./market-heat.md) | Adding or changing the 市场热度 endpoint, service, or tier rules |
+| [Capital Flow](./capital-flow.md) | Adding or changing the 交易复盘 资金面 title-row badge, provider feeds, or 7D/30D tier rules |
 
 ## Scope
 

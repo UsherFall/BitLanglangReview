@@ -38,9 +38,9 @@ import { useScanWorkspace } from './use-scan-workspace';
 import { snapshotContextLabel } from './scan-snapshot-view';
 import { BitgetControlBar } from './BitgetControlBar';
 import { BcoinControlBar } from './BcoinControlBar';
+import { CapitalFlowBadge } from './CapitalFlowBadge';
 import { FreeReplayPanel } from './FreeReplayPanel';
 import { LeaderCoinPanel } from './LeaderCoinPanel';
-import { MarketHeatPanel } from './MarketHeatPanel';
 import { OtherCoinChart } from './OtherCoinChart';
 import { shouldBackfillFreeReplayHistory, visibleCandlesForFreeReplay, mergeCandles, replayCandleGrid, replayCandleSource, replayRequestInstrument, firstGapInRange, shouldLoadLaterFocusCandles } from './free-replay-chart';
 import { FreeReplayDataset } from './free-replay-dataset';
@@ -214,7 +214,6 @@ export function App() {
   const sidebarDragRef = useRef<SidebarDrag | null>(null);
   const [otherCoinOpen, setOtherCoinOpen] = useState(false);
   const [leaderCoinOpen, setLeaderCoinOpen] = useState(false);
-  const [heatOpen, setHeatOpen] = useState(false);
   const [leaderCoins, setLeaderCoins] = useState<string[]>(() => loadStoredStringList(LEADER_COINS_KEY));
   const [demotedCoins, setDemotedCoins] = useState<string[]>(() => loadStoredStringList(SCAN_DEMOTED_KEY));
   const [reviewMode, setReviewMode] = useState<ReviewMode>('trade');
@@ -402,14 +401,6 @@ export function App() {
   useEffect(() => {
     window.localStorage.setItem(SCAN_DEMOTED_KEY, JSON.stringify(demotedCoins));
   }, [demotedCoins]);
-
-  // 市场热度 per-trade computation costs a whole-pool candle fetch (~80 req)
-  // for each NEW anchor, so it must not auto-follow queue navigation while open:
-  // close it when the selected trade changes so a reading is only computed when
-  // the reviewer clicks 热度 for the current trade.
-  useEffect(() => {
-    setHeatOpen(false);
-  }, [selectedId]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
@@ -1110,7 +1101,10 @@ export function App() {
           <>
             <header className="detail-header">
               <div>
-                <h1>{selectedTrade.instrument}</h1>
+                <div className="detail-title-line">
+                  <h1>{selectedTrade.instrument}</h1>
+                  <CapitalFlowBadge entryTime={selectedTrade.entryTime} />
+                </div>
                 {/* 来源 + K 线源写进抬头：一眼知道当前这笔是谁的单、画的是哪个所的 K 线 */}
                 <p>{reviewSourceLabel(reviewSourceKeyOf(selectedTrade))} · K线 {candleVenueLabel(activeCandleSource)} · {selectedTrade.entryTime.slice(0, 16).replace('T', ' ')} 到 {selectedTrade.exitTime.slice(0, 16).replace('T', ' ')}</p>
               </div>
@@ -1118,15 +1112,13 @@ export function App() {
                 {reviewTimeframes.map((item) => <button key={item} className={item === timeframe ? 'selected' : ''} onClick={() => setTimeframe(item)}>{item}</button>)}
                 <button type="button" className={otherCoinOpen ? 'selected' : ''} onClick={() => setOtherCoinOpen((current) => !current)}>其他币</button>
                 <button type="button" className={leaderCoinOpen ? 'selected' : ''} onClick={() => setLeaderCoinOpen((current) => !current)}>龙头</button>
-                <button type="button" className={heatOpen ? 'selected' : ''} onClick={() => setHeatOpen((current) => !current)}>热度</button>
               </div>
             </header>
             <TradeChart trade={selectedTrade} timeframe={timeframe} candleSource={activeCandleSource} tradesEndpoint={TRADE_REVIEW_ENDPOINT} />
-            {(otherCoinOpen || leaderCoinOpen || heatOpen) && (
+            {(otherCoinOpen || leaderCoinOpen) && (
               <div className="chart-float-stack">
                 {otherCoinOpen && <OtherCoinChart entryTime={selectedTrade.entryTime} timeframe={timeframe} candleSource={activeCandleSource} onClose={() => setOtherCoinOpen(false)} />}
                 {leaderCoinOpen && <LeaderCoinPanel coins={leaderCoins} onAdd={addLeaderCoin} onRemove={removeLeaderCoin} onClose={() => setLeaderCoinOpen(false)} candleSource={activeCandleSource === 'binance-only' ? 'binance' : activeCandleSource} />}
-                {heatOpen && <MarketHeatPanel instrument={selectedTrade.instrument} entryTime={selectedTrade.entryTime} onClose={() => setHeatOpen(false)} />}
               </div>
             )}
             <div className="review-panel">

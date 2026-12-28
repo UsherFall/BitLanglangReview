@@ -13,7 +13,8 @@
 | 8–9 | `registerFreeReplaySessionRoutes` — sessions + Paper Round Library | `free-replay-routes.ts` |
 | 10–13 | `registerScanRoutes` — scan/config, scan snapshots, scan, market-heat | `scan-routes.ts` |
 | 14–16 | `registerBitgetRoutes` — config, sync, trades | `bitget-routes.ts` |
-| 17 | `registerVisualAnalysisRoutes` — visual run create/read/cancel/image | `visual-analysis-routes.ts` |
+| 17 | `registerCapitalFlowRoutes` — 资金面 reading at an entry anchor | `capital-flow-routes.ts` |
+| 18 | `registerVisualAnalysisRoutes` — visual run create/read/cancel/image | `visual-analysis-routes.ts` |
 
 Preserve this exact registration order. Visual analysis is appended after every existing workflow; its run service, Store, strict Candle Reader, Chromium Renderer and Pi Runner are constructed explicitly in the root, and server shutdown disposes them. Connect matches prefixes, so scan registration order is a contract: `/api/scan/config` → `/api/scan/snapshots` → `/api/scan` → `/api/market-heat`. `/api/scan/snapshots` MUST precede `/api/scan` or the broad scan route swallows it. Split Replay/chart registration exists to preserve the old interleaving, not to create a second Router.
 
@@ -40,7 +41,8 @@ Current routes:
 - `GET /api/visual-analysis/run?id=…` returns only the current public run/items/views/progress snapshot. Progress exposes every running item through `activeItems` plus fixed `itemConcurrencyLimit: 5`, while retaining the legacy first-running `currentItemId/currentInstrument`. Raw events, image base64, server image paths and authentication are not exposed.
 - `POST /api/visual-analysis/cancel` cancels by `runId`, preserving completed items and marking unstarted/current items explicitly.
 - `GET /api/visual-analysis/image?id=…` serves a registered PNG by `viewId` from the controlled visual-analysis image directory; unknown IDs and unsafe persisted paths answer 404.
-- `GET /api/market-heat?anchor=<epochMs>&instrument=<reviewSymbol>` computes the anchor-time market temperature for the review pool (5-tier 温度 + stats + 涨跌榜 + skips). Full contract in `market-heat.md`.
+- `GET /api/capital-flow?anchor=<entryEpochMs>` reads USDT+USDC supply at the last complete UTC day at/before the entry anchor, derives 1D/7D/30D net issuance + directional tier + 30-day history, and adds F&G as a secondary reading. Keyless DefiLlama/Alternative.me feeds are cached in memory; nothing is persisted. Full contract in `capital-flow.md`. The trade-review title-row `当前热度` badge (replacing the old `热度` button there) auto-loads this route.
+- `GET /api/market-heat?anchor=<epochMs>&instrument=<reviewSymbol>` still computes the anchor-time market temperature (5-tier 温度 + stats + 涨跌榜 + skips); it is no longer mounted in the trade-review detail (which now uses 资金面), while the 选品 `method=heat` path keeps using MarketHeatService. Full contract in `market-heat.md`.
 - `GET /api/drawings`, `POST /api/drawings`, and `DELETE /api/drawings` manage instrument-level Chart Drawings.
 
 ## Bitget Automatic Incremental Sync
