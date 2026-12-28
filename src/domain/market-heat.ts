@@ -96,6 +96,10 @@ export type MarketHeatResult = {
 export type HeatScanPayload = MarketHeatResult & {
   source: MarketDataSource;
   anchor: number;
+  /** When the scan result was produced (also stored on the scan snapshot). */
+  scannedAt: string;
+  /** Transient persistence warning; never written into the saved snapshot. */
+  snapshotWarning?: string;
 };
 
 /**

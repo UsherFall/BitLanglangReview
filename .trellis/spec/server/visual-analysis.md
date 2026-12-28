@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-Use this contract when changing `src/server/pi-visual-agent.ts`, `src/server/visual-analysis-service.ts`, the visual-analysis progress snapshot, or `tools/visual-analysis-performance-replay.ts`.
+Use this contract when changing `src/server/pi-visual-agent.ts`, `src/server/visual-analysis-service.ts`, the visual-analysis progress snapshot, `tools/visual-analysis-performance-replay.ts`, or the browser's current-run pointer (`src/ui/visual-analysis-run-pointer.ts` + the `App.tsx` / `VisualAnalysisPanel` wiring).
 
 The feature runs one isolated Pi Session per instrument, returns real bare-candlestick PNGs through two whitelisted tools, and saves four-timeframe structured results. A single active run may process **up to 5 items concurrently**; this is not a multi-run queue and does not authorize semantic accuracy claims.
 
@@ -56,7 +56,14 @@ type VisualAnalysisProgress = {
   activeItems: Array<{ itemId: string; instrument: string | null }>;
   itemConcurrencyLimit: 5;
 };
+
+// src/ui/visual-analysis-run-pointer.ts — browser localStorage only
+export const VISUAL_ANALYSIS_RUN_ID_KEY = 'visual-analysis-run-id';
+export function loadStoredVisualAnalysisRunId(): string | null;
+export function storeVisualAnalysisRunId(runId: string | null): void; // null clears the key
 ```
+
+The pointer value is stored as `JSON.stringify(runId)` (i.e. a JSON-quoted string) and loaded with `JSON.parse`; a missing/malformed/non-string/blank value loads as `null`.
 
 Performance replay uses explicit env keys; none is a production API parameter:
 
@@ -108,6 +115,15 @@ Keep `currentItemId/currentInstrument` as a legacy first-running projection. `ac
 
 The panel displays all active instruments and `N / 上限 5`; existing sequential polling, stale-response guards, cancellation recovery, cards, and original-image dialog remain unchanged.
 
+### Browser run-id pointer and reload recovery (12/28)
+
+- **Only the pointer is browser state.** Runs, items, views, PNGs and events stay in SQLite; the browser persists just the id of the run currently being viewed in `localStorage['visual-analysis-run-id']`. App's `visualAnalysisRunId` is lazily initialized from `loadStoredVisualAnalysisRunId()`, and `startVisualAnalysis` writes the new id with `storeVisualAnalysisRunId(response.runId)` only after `createVisualAnalysisRun` succeeds. Creating a new run overwrites the pointer; a failed create writes nothing.
+- **Reload re-opens the same run.** With a stored id, App renders `VisualAnalysisPanel runId=…`, which polls the existing `GET /api/visual-analysis/run?id=…`: a running run keeps polling and can be cancelled; a terminal run shows its result. Reload recovery never POSTs `/api/visual-analysis/runs` and never reconstructs/auto-restarts a run. Leaving and re-entering 选品 keeps the id and does not cancel the background run.
+- **`active` is derived, not persisted.** App's `visualAnalysisActive` starts `true` when a stored run id must be verified on mount (so the AI entry cannot POST a duplicate create before the first poll lands), and `false` otherwise. It is changed by (a) a successful create response's `isVisualAnalysisRunActive(run.status)`, (b) the panel's `onActiveChange` callback fed by polling, and (c) the 404 missing-run cleanup (`false`). A restored run is treated as active while verification is pending; a terminal restored run becomes inactive at the first poll.
+- **A 404 run is terminal and clears the pointer.** `fetchVisualAnalysisRun` / `cancelVisualAnalysisRun` throw `VisualAnalysisApiError` carrying the HTTP status. `useVisualAnalysisRun` treats a 404 as missing: it stops scheduling polls (no 1 Hz loop), calls `onActiveChange(false)`, and calls `onMissingRun`. App's `onMissingRun` clears `visualAnalysisRunId`, removes `localStorage['visual-analysis-run-id']`, and unlocks the AI entry. A transient non-404 poll error still sets `pollError` and retries; the panel stays and the entry remains in its prior active state. The run is never auto-created or cleared solely by a network error.
+- **Storage safety.** Read/write/remove are each wrapped in try/catch and guard `typeof window`; unavailable storage, bad JSON or blank values yield `null` and never break analysis. `storeVisualAnalysisRunId(null)` removes the key and is called by the 404 cleanup.
+- **Not included:** no AI run history list, no run-id server endpoint, no auto-rerun, and no merging visual results into the heat snapshot.
+
 ## 4. Validation & Error Matrix
 
 | Condition | Required result |
@@ -124,6 +140,12 @@ The panel displays all active instruments and `N / 上限 5`; existing sequentia
 | Runner ends without successful save | item failure; free text is not a structured success |
 | Second active run | existing Service + DB single-active guard returns conflict |
 | Replay source/output is unsafe | readonly source failure or non-empty output error; never fall back to live exchange data |
+| No stored run id / corrupt JSON / blank value | loads as `null`; no panel; nothing is cleared or created |
+| Stored id of a running run | the AI entry is disabled while the restored run is being verified; first poll keeps it active; no duplicate POST |
+| Stored id of a terminal run | panel shows the terminal result; first poll callback sets active false; no new run, no polling loop |
+| Stored id no longer exists (404) | `onMissingRun` clears `runId` and the localStorage key; polling stops; `active` becomes false; the AI entry is usable again; no auto-created run |
+| Non-404 poll error | poll error shown; 1 Hz retry continues; pointer is not cleared; a restored run remains active while retrying |
+| localStorage unavailable | read yields `null`, writes are ignored, analysis still works in the current tab (no pointer recovery) |
 
 ## 5. Good/Base/Bad Cases
 
@@ -137,11 +159,13 @@ Performance acceptance is descriptive, not a statistical guarantee. The approved
 
 - `tests/pi-visual-agent.test.ts`: arbitrary bars without enum, question validation, success/error budgets, cached-repeat semantics, unseen-cache rejection at cap, cancel classification, timing/metrics, view ownership, unknown, short save schema.
 - `tests/visual-analysis-service.test.ts`: real overlap with peak exactly 5, item six waits, per-item isolation/failure/timeout, run cancel/timeout/shutdown, detached read/render settlement before `run_finished`/dispose, late evidence before finalization, default baseline behavior.
-- `tests/visual-analysis-routes.test.ts`, `tests/visual-analysis-panel.test.tsx`, `tests/app-visual-analysis.test.tsx`: additive progress fields, all active instruments, legacy polling/cancel/image flows.
+- `tests/visual-analysis-routes.test.ts`, `tests/visual-analysis-panel.test.tsx`, `tests/app-visual-analysis.test.tsx`: additive progress fields, all active instruments, legacy polling/cancel/image flows; a 404 invokes `onMissingRun`, sets active false and stops polling.
+- `tests/app-visual-analysis.test.tsx`: a successful create writes `localStorage['visual-analysis-run-id']` as `JSON.stringify(runId)`; switching modules does not cancel the run and returning resumes viewing it; a terminal poll re-enables the AI entry.
+- `tests/app-scan-persistence.test.tsx`: with the pointer present, entering 选品 restores the background run via `GET /api/visual-analysis/run?id=…` only — no `POST /api/visual-analysis/runs` and no `/api/scan?` request; while the first poll is pending the AI entry is disabled; a stored 404 clears the pointer and unlocks the entry.
 - `tests/visual-analysis-performance-replay.test.ts`: readonly corpus, identical frozen inputs, no network fallback, timing/cost/peak report fields, and inclusive 310s/110s performance gates.
 - Real changes to this path require real Service + Pi + Chromium evidence; mocks cannot prove actual image input, model overlap, or structured model save. Keep semantic accuracy evaluation separate from flow/performance evidence.
 
-> **Dev-server gotcha:** Vite can serve newly edited frontend modules while an old backend composition root and its route handlers remain loaded. After changing scan/run/server contracts, restart the intended port and verify the ACTUAL `/api/scan?method=heat` response contains `source` and numeric `anchor` before testing run creation. Do not infer the live backend version from the contents of a served TypeScript source file alone.
+> **Dev-server gotcha:** Vite can serve newly edited frontend modules while an old backend composition root and its route handlers remain loaded. After changing scan/run/server contracts, restart the intended port and verify the ACTUAL `/api/scan?method=heat` response contains `source`, numeric `anchor` and string `scannedAt`, and that `GET /api/scan/snapshots` answers `{ snapshots }` (and saves after a successful scan) before testing run creation or reload recovery. Do not infer the live backend version from the contents of a served TypeScript source file alone.
 
 ## 7. Wrong vs Correct
 

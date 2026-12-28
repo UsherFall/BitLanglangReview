@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/server/coin-scan.md", "reason": "Existing scan route/service/response contract; snapshots extend it"}
+{"file": ".trellis/spec/server/api-plugin.md", "reason": "Route registration order and dependency wiring"}
+{"file": ".trellis/spec/server/persistence-and-imports.md", "reason": "SQLite store conventions and shared review.sqlite boundaries"}
+{"file": ".trellis/spec/server/market-heat.md", "reason": "Heat method response and scan context"}
+{"file": ".trellis/spec/server/visual-analysis.md", "reason": "AI run persistence and the single-active-run contract"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Frontend persistent-state boundaries and state ownership"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Shared domain types and runtime validation"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "UI verification expectations"}
+{"file": ".trellis/tasks/12-28-scan-results-restore/research/current-state.md", "reason": "Investigated current-state evidence"}

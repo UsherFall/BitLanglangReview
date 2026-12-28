@@ -4,14 +4,16 @@
 
 The review detail header「热度」button opens a floating panel that answers "当时市场场子热不热" for a trade's entry/exit anchor. Historical tickers are never persisted, so the reading is computed from **candles around the anchor**, not from live ticker history.
 
-Covers `src/domain/market-heat.ts` (pure types/tier/normalizer/constants), `src/server/market-heat-service.ts`, the `GET /api/market-heat` route in `src/server/scan-routes.ts`, and `src/ui/MarketHeatPanel.tsx` (plus the `热度` toggle in the trade/bitget detail header in `App.tsx`).
+Covers `src/domain/market-heat.ts` (pure types/tier/normalizer/constants), `src/server/market-heat-service.ts`, the `GET /api/market-heat` route in `src/server/scan-routes.ts`, and `src/ui/MarketHeatPanel.tsx` (plus the `热度` toggle in the trade/bitget detail header in `App.tsx`). The same service also backs the coin-scan `GET /api/scan?method=heat` route in `scan-routes.ts`, whose `HeatScanPayload` wraps `MarketHeatResult` with the scan context (`source`, `anchor`, `scannedAt`, optional `snapshotWarning`); that envelope and its persisted snapshot are documented here and in `coin-scan.md`.
 
 ## 2. Signatures
 
 - Route: `GET /api/market-heat?anchor=<epochMs>&instrument=<reviewSymbol>`
+- Coin-scan route: `GET /api/scan?method=heat&source=…&anchor=…` → `HeatScanPayload` (`MarketHeatResult & { source, anchor, scannedAt, snapshotWarning? }`)
 - Service: `MarketHeatService.computeHeat({ anchor, reviewInstrument?, poolTopN? }): Promise<MarketHeatResult>`
 - Pure domain: `classifyTier(upRatio, medianPct): MarketTier`, `normalizeToBinance(symbol): string | null`
 - Domain types: `MarketHeatResult { tier, stats, topGainers, topLosers, reviewCoin, skipped, warnings }`, `HeatRow { instrument, changePct, windowQuoteVolume, isReviewCoin }`
+- Coin-scan payload type: `HeatScanPayload = MarketHeatResult & { source: MarketDataSource; anchor: number; scannedAt: string; snapshotWarning?: string }` — `scannedAt` is required here and does not exist on `MarketHeatResult` / `/api/market-heat`.
 - Calibration constants (all in `src/domain/market-heat.ts`): `HEAT_POOL_TOP_N=80`, `HEAT_ACTIVITY_POOL_TOP_N=120`, `HEAT_BASELINE_DAILY_BARS=20`, `HEAT_WINDOW_MS=24h`, `HEAT_TIMEFRAME='15m'`, `HEAT_WINDOW_BARS=100`, `TIER_UP_RATIO=0.6`, `TIER_MEDIAN_PCT=1`, `VOLATILE_THRESHOLD_PCT=5`, `HEAT_MOVERS_LIMIT=10`
 - Activity fields on `HeatRow` (optional for compatibility): `quoteVolumeRatio20d`, `rangeRatio20d`, `activityScore`, `recent4hVolumeIntensity` (each `number | null`)
 - Activity fields on `MarketHeatResult` (optional for compatibility): `activityCandidates`, `activityPoolSize`
@@ -32,6 +34,10 @@ Covers `src/domain/market-heat.ts` (pure types/tier/normalizer/constants), `src/
 - `reviewCoin`: the reviewed coin's row copy with `isReviewCoin: true`, or null (no data / unmapped).
 - `skipped`: `closedCount` (session-closed tickers), `noDataCount`, `unmappedReviewInstrument` (symbol not normalizable to Binance).
 - `warnings`: rate-limit backoff messages raised during this computation (429), surfaced not swallowed.
+- **Coin-scan heat envelope**: `GET /api/scan?method=heat` resolves `anchor = explicit anchor ?? now()`, computes with the request-selected source, then generates `scannedAt = new Date(now()).toISOString()` in the route and answers `{ ...result, source, anchor: resolvedAnchor, scannedAt }`. `computeHeat` never generates `scannedAt`; the route owns it, and the same payload object becomes the saved snapshot's `data`.
+- **Heat snapshot and `snapshotWarning`**: after `computeHeat` succeeds the route saves a heat snapshot (`method: 'heat'`, `scope: 'crypto'`, the resolved `source` / `anchor`, `anchorExplicit` from whether the request carried a valid anchor, `scannedAt`) before sending. If saving fails (SQLite error or snapshot guard failure), the response stays 200 with the computed result and a transient `snapshotWarning` (`本次结果未能保存，刷新后可能只看到上次结果`); the previous snapshot row is kept and `snapshotWarning` is never part of the saved snapshot. `warnings` (computation) and `snapshotWarning` (persistence) are separate; the scan UI lists `data.warnings` followed by `snapshotWarning`.
+- **`/api/market-heat` is unchanged**: it still answers the bare `MarketHeatResult` with no `source`, `anchor`, `scannedAt` or `snapshotWarning`, and it does not save a snapshot.
+- **Restored-result context**: `HeatScanResults` receives a `label` built by App from the displayed snapshot (`snapshotContextLabel`): `扫描于 <scannedAt 本地时间> · <来源> · <锚点|扫描时点>`. A restored snapshot shows its own `scannedAt` / source / time context, never `Date.now()` and never the relative word 「当前」. `anchorExplicit=true` labels the time 「锚点」 and restores the local datetime input; a realtime snapshot (`anchorExplicit=false`) labels 「扫描时点」 and restores an empty anchor input, so the next manual scan means now.
 - Completed-bar guard: `heatRowFromCandles` DROPS bars with `timestamp + intervalMs > anchor` (the anchor's still-forming bar) instead of returning `null` for the whole instrument. Sources may hand it back — OKX always has, and Binance's `earlier` does since 09/10 — so a null-on-sight guard would degrade every instrument to no-data. Only when no completed bar remains does the row read `noData`.
 
 ### Tier rule (5-tier)
@@ -55,12 +61,16 @@ Zero covered coins → `neutral` (no reading), never `cool`.
 | missing `instrument` | 400 `instrument is required` |
 | Binance ticker/candle fetch failure (incl. 418 fast-fail) | 502 with readable message |
 | review coin fetch failure (its own symbol only) | degrade to `null` row + noData skip, response still 200 |
+| `GET /api/scan?method=heat` snapshot save fails (DB error / guard) | 200 with the computed result + transient `snapshotWarning`; previous snapshot row preserved |
+| `GET /api/scan?method=heat` heat computation fails | 502 with readable message; no snapshot saved |
+| `GET /api/market-heat` | 200 bare `MarketHeatResult` — no scan envelope fields, no snapshot |
 
 ## 5. Good/Base/Bad Cases
 
 - **Good**: a broad, strongly-up pool (≥60% of covered up AND median ≥ +1%) reads `hot`; the boards list gainers/losers and the reviewed coin is marked. An active candidate outside Top80 can enter the Top120 worklist without changing tier/stats.
 - **Base**: a split/flat pool reads `neutral`; a Saturday review drops session-closed US-equity perps into `closedCount` without failing; a coin listed later than the 24h window reads `noData`; a coin with 24h data but fewer than 20 completed daily bars stays in the worklist with `—` activity metrics, sorted last.
 - **Bad**: a coin whose candles stop before `anchor − 24h` must NOT count as covered (ref bar missing → null); the same anchor reopened must NOT refetch the pool (per-anchor memo); the reviewed coin that is not in today's top-N must still be fetched and counted. Activity-only Top120 members must NOT change `stats.poolSize`, breadth, median or the old boards.
+- **Good (heat snapshot)**: a successful `method=heat` scan returns `source` + resolved `anchor` + `scannedAt` and persists that same payload; after reload the restored heat result shows the snapshot's scan time/source/锚点. **Base**: a realtime heat scan (`anchorExplicit=false`) reads 「扫描时点」 after restore and the anchor input is empty so the next scan uses now. **Bad**: adding `scannedAt` to `/api/market-heat`, or persisting/replaying `snapshotWarning` as a computation warning — the review-side endpoint stays bare and the warning stays transient.
 
 ## 6. Tests Required
 
@@ -68,6 +78,8 @@ Zero covered coins → `neutral` (no reading), never `cool`.
 - `tests/market-heat-service.test.ts` — service with fake sources: hot classification & boards, relative activity formula and recent rhythm, Top120/Top80 isolation, Top80-only candidate inclusion, null baselines, intraday/UTC/Shanghai fetch-anchor flooring, session gating (closed member neither requested nor counted), **pool policy (an HK/A-share/pre-IPO member is excluded without being counted as closed)**, no-data skip, forced review coin flagged (with small `poolTopN`), unmapped review symbol, **same-anchor memo = zero refetch**, warnings surfaced.
 - `tests/heat-scan-results.test.tsx` — UI: renders tier/numbers/boards + review marker + skip summary for legacy payloads; activity worklist defaults to 20, sorts by activity/volume/range/absolute move with null last, filters accelerating/cooling/insufficient history, expands all and invokes the chart callback with the selected instrument.
 - `tests/market-heat-panel.test.tsx` — UI: renders tier/numbers/boards + review marker + skip summary for entry anchor; switching to 离场 refetches with the exit anchor; 502 shows the error without a tier.
+- `tests/scan-routes.test.ts` — heat scan adds `source` / resolved `anchor` / generated `scannedAt`, saves the same payload as the heat snapshot, derives `anchorExplicit` from the request, keeps the result + adds only transient `snapshotWarning` on save failure, never saves on compute failure, and leaves `/api/market-heat` bare (no source/anchor/scannedAt, no save).
+- `tests/scan-snapshot-view.test.ts` / `tests/app-scan-persistence.test.tsx` — restored heat snapshot context (`扫描于 …`, source, 「扫描时点」 for realtime) and App rendering the heat result with the snapshot label.
 
 ## 7. Wrong vs Correct
 

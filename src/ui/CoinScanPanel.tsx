@@ -1,47 +1,48 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { DEFAULT_COARSE_PARAMS, scanTimeframes, type LevelWatchResponse, type ScanResponse, type ScanRow, type CoarseSummary } from '../domain/coin-scan';
 import type { LevelAlert, LevelAlertState } from '../domain/level-alert';
 import type { ReviewTimeframe } from '../domain/trade';
-import type { HeatScanPayload, MarketHeatResult } from '../domain/market-heat';
+import type { ScanSnapshot, ScanSnapshotMethod } from '../domain/scan-snapshot';
 import {
   COARSE_POS_RANGE_FLOOR,
-  DEFAULT_MARKET_DATA_SOURCE,
   MARKET_DATA_SOURCES,
   SCAN_SCOPES,
-  defaultScanParams,
-  isMarketDataSource,
   type MarketDataSource,
   type ScanScope,
 } from '../domain/scan-scope';
-import type { BoxBraceScanResponse } from '../server/coin-scan-service';
 import { shortInstrument } from '../domain/instrument-symbol';
 import { orderScanRows } from './coin-scan-rows';
+import { SCAN_SCOPE_LABELS, SCAN_SOURCE_LABELS, snapshotContextLabel } from './scan-snapshot-view';
 
-/** 选品扫描结果: 按方法区分载荷。`shrink` 的 scope 由 `data.params.scope` 回显；`watch` 跨品种，无 scope。 */
-export type ScanResult =
-  | { method: 'shrink'; data: ScanResponse }
-  | { method: 'watch'; data: LevelWatchResponse }
-  | { method: 'box'; data: BoxBraceScanResponse }
-  | { method: 'heat'; data: HeatScanPayload; anchorLabel: string };
-
+/**
+ * 选品参数表单 — CONTROLLED.
+ *
+ * Everything the form shows (method / scope / source / the three inputs /
+ * scanning / error / warnings) comes from `useScanWorkspace` (via App) and
+ * every edit is reported through a callback. The panel owns no scan state and
+ * never fetches: validation, the `/api/scan` request and snapshot handling all
+ * live in the workspace hook.
+ */
 export type CoinScanPanelProps = {
-  /** 当前子模块 (加密 / 股票); 由 App 持有, 与结果面板共享。 */
+  /** 当前子模块 (加密 / 股票); owned by the scan workspace. */
   scope: ScanScope;
-  /** 切换子模块; App 负责清空上一次结果。 */
+  /** 行情源 the next scan will run against. */
+  source: MarketDataSource;
+  method: ScanSnapshotMethod;
+  topN: string;
+  minQuoteVolume24h: string;
+  anchorInput: string;
+  scanning: boolean;
+  error: string | null;
+  warnings: string[];
   onScopeChange: (scope: ScanScope) => void;
-  /**
-   * Reports the venue the scan is running against (10/21).
-   *
-   * The level drawer draws on a chart, and that chart must come from the SAME
-   * venue as the scan: the line's price and the scan's candles then share one
-   * price basis, and the cross-venue rescale (`levelScaleFactor`) stays a
-   * fallback instead of the daily path.
-   */
-  onSourceChange?: (source: MarketDataSource) => void;
-  onScanned: (result: ScanResult) => void;
+  onSourceChange: (source: MarketDataSource) => void;
+  onMethodChange: (method: ScanSnapshotMethod) => void;
+  onTopNChange: (value: string) => void;
+  onMinQuoteVolume24hChange: (value: string) => void;
+  onAnchorInputChange: (value: string) => void;
+  onScan: () => void | Promise<void>;
 };
-
-const SCOPE_LABELS: Record<ScanScope, string> = { crypto: '加密', equity: '股票' };
 
 /**
  * How many rows the 选品 list shows before the user asks for more (10/21).
@@ -55,149 +56,24 @@ const SCOPE_LABELS: Record<ScanScope, string> = { crypto: '加密', equity: '股
  */
 const COLLAPSED_ROW_COUNT = 20;
 
-const SOURCE_LABELS: Record<MarketDataSource, string> = { binance: '币安', okx: 'OKX', bitget: 'Bitget' };
-
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-function localDateTimeLabel(epochMs: number): string {
-  const date = new Date(epochMs);
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function anchorScanLabel(anchorEpoch: number | null): string {
-  return anchorEpoch === null ? `当前 ${localDateTimeLabel(Date.now())}` : `锚点 ${localDateTimeLabel(anchorEpoch)}`;
-}
-
-/**
- * 扫描数量 is a CAP now (上限保护), not the pool definition: the scan covers the
- * whole 加密 universe of the scope, and the box only limits it. An absent cap
- * renders as an EMPTY input, which is what "留空 = 全池" means on the wire.
- */
-function topNInput(value: number | undefined): string {
-  return value === undefined ? '' : String(value);
-}
-
-export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange }: CoinScanPanelProps) {
-  const [method, setMethod] = useState<'shrink' | 'watch' | 'heat' | 'box'>('shrink');
-  // 行情源: 初值 = 共享默认源, 挂载后由服务端启动源校正(见下)。
-  const [source, setSource] = useState<MarketDataSource>(DEFAULT_MARKET_DATA_SOURCE);
-  // 参数默认值按「源 × 品种」推导(成交额下限分级: 各源体量不同)。扫描数量留空 =
-  // 全池 —— topN 只是上限保护, 不再是硬门槛(见 `scan-scope.ts`)。
-  const [topN, setTopN] = useState(topNInput(defaultScanParams(DEFAULT_MARKET_DATA_SOURCE, scope).topN));
-  const [minQuoteVolume24h, setMinQuoteVolume24h] = useState(String(defaultScanParams(DEFAULT_MARKET_DATA_SOURCE, scope).minQuoteVolume24h));
-  // Optional scan anchor (local datetime); empty = scan "now".
-  const [anchorInput, setAnchorInput] = useState('');
-  const [scanning, setScanning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [scanWarnings, setScanWarnings] = useState<string[]>([]);
-
-  // 配置返回时要用「当时」的品种重算默认值: 挂载 effect 的闭包只会捕获首帧的
-  // scope, 用户在配置返回前切了品种就会用过期 scope 覆盖两个输入框。
-  const scopeRef = useRef(scope);
-  useEffect(() => {
-    scopeRef.current = scope;
-  }, [scope]);
-
-  // 服务端的启动源才是选择器的正确初值(.env / MARKET_DATA_SOURCE)。取值失败 —
-  // 离线、接口缺失、或测试环境没有 fetch(那是同步抛出,不是 rejected promise,
-  // 所以先包一层 Promise.resolve) — 一律保留默认源, 选源只是可用性增强。
-  useEffect(() => {
-    let cancelled = false;
-    Promise.resolve()
-      .then(() => fetch('/api/scan/config'))
-      .then((response) => response.json() as Promise<{ source?: unknown }>)
-      .then((body) => {
-        if (cancelled || !isMarketDataSource(body?.source) || body.source === DEFAULT_MARKET_DATA_SOURCE) return;
-        applyDefaults(body.source, scopeRef.current);
-        setSource(body.source);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-    // 只在挂载时校正一次; 之后由用户点击决定。
-  }, []);
-
-  /** 换源/换品种都要重算默认值, 因为下限是「源 × 品种」的二维表。 */
-  function applyDefaults(nextSource: MarketDataSource, nextScope: ScanScope) {
-    const defaults = defaultScanParams(nextSource, nextScope);
-    setTopN(topNInput(defaults.topN));
-    setMinQuoteVolume24h(String(defaults.minQuoteVolume24h));
-  }
-
-  /** Switching sub-module resets the scope-specific params and drops 热度 (crypto-only). */
-  function changeScope(next: ScanScope) {
-    if (next === scope) return;
-    onScopeChange(next);
-    applyDefaults(source, next);
-    if (next === 'equity' && method === 'heat') setMethod('shrink');
-    setError(null);
-  }
-
-  /** 换行情源: 扫描请求带 source, 默认参数随之重新推导。 */
-  function changeSource(next: MarketDataSource) {
-    if (next === source) return;
-    // 10/21: the caller keeps the venue so the level drawer can follow it.
-    onSourceChange?.(next);
-    setSource(next);
-    applyDefaults(next, scope);
-    setError(null);
-  }
-
-  async function scan() {
-    if (method === 'shrink') {
-      const inputs = [minQuoteVolume24h];
-      if (inputs.some((value) => value.trim() === '' || !Number.isFinite(Number(value)))) {
-        setError('参数无效,请检查');
-        return;
-      }
-      // 扫描数量留空 = 全池(合法); 填了就必须是 >= 1 的有限数。
-      if (topN.trim() !== '' && !(Number.isFinite(Number(topN)) && Number(topN) >= 1)) {
-        setError('参数无效,请检查');
-        return;
-      }
-    }
-    const anchorEpoch = anchorInput.trim() === '' ? null : Date.parse(anchorInput);
-    if (anchorInput.trim() !== '' && !Number.isFinite(anchorEpoch)) {
-      setError('时间点无效,请检查');
-      return;
-    }
-    setScanning(true);
-    setError(null);
-    setScanWarnings([]);
-    try {
-      const query = new URLSearchParams({ method, scope, source });
-      if (method === 'shrink') {
-        // 留空 = 不发 topN = 全池。
-        if (topN.trim() !== '') query.set('topN', topN);
-        query.set('minQuoteVolume24h', minQuoteVolume24h);
-      }
-      if (anchorEpoch !== null) query.set('anchor', String(anchorEpoch));
-      const response = await fetch(`/api/scan?${query.toString()}`);
-      const payload = (await response.json()) as (ScanResponse | LevelWatchResponse | MarketHeatResult) & { error?: string };
-      if (!response.ok) throw new Error(payload.error || '扫描失败');
-      if (method === 'heat') {
-        const heat = payload as HeatScanPayload;
-        setScanWarnings(heat.warnings ?? []);
-        onScanned({ method: 'heat', data: heat, anchorLabel: anchorScanLabel(anchorEpoch) });
-      } else if (method === 'watch') {
-        const watch = payload as LevelWatchResponse;
-        setScanWarnings(watch.warnings ?? []);
-        onScanned({ method: 'watch', data: watch });
-      } else {
-        const scan = payload as ScanResponse;
-        setScanWarnings(scan.warnings ?? []);
-        onScanned({ method: 'shrink', data: scan });
-      }
-    } catch (scanError) {
-      setError(scanError instanceof Error ? scanError.message : '扫描失败');
-    } finally {
-      setScanning(false);
-    }
-  }
-
+export function CoinScanPanel({
+  scope,
+  source,
+  method,
+  topN,
+  minQuoteVolume24h,
+  anchorInput,
+  scanning,
+  error,
+  warnings,
+  onScopeChange,
+  onSourceChange,
+  onMethodChange,
+  onTopNChange,
+  onMinQuoteVolume24hChange,
+  onAnchorInputChange,
+  onScan,
+}: CoinScanPanelProps) {
   return (
     <div className="coin-scan-panel">
       <div className="coin-scan-scope-row">
@@ -208,9 +84,11 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
               key={candidate}
               type="button"
               className={candidate === scope ? 'selected' : ''}
-              onClick={() => changeScope(candidate)}
+              onClick={() => {
+                if (candidate !== scope) onScopeChange(candidate);
+              }}
             >
-              {SCOPE_LABELS[candidate]}
+              {SCAN_SCOPE_LABELS[candidate]}
             </button>
           ))}
         </span>
@@ -223,16 +101,24 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
               key={candidate}
               type="button"
               className={candidate === source ? 'selected' : ''}
-              onClick={() => changeSource(candidate)}
+              onClick={() => {
+                if (candidate !== source) onSourceChange(candidate);
+              }}
             >
-              {SOURCE_LABELS[candidate]}
+              {SCAN_SOURCE_LABELS[candidate]}
             </button>
           ))}
         </span>
       </div>
       <label>
         方法
-        <select value={method} onChange={(event) => setMethod(event.target.value as 'shrink' | 'watch' | 'heat')}>
+        <select
+          value={method}
+          onChange={(event) => {
+            const next = event.target.value as ScanSnapshotMethod;
+            if (next !== method) onMethodChange(next);
+          }}
+        >
           {/* 10/21: 「距你标的线」→「主升浪候选」。这个方法找的是 1D 粗筛存活的盘整币
               （盘得够久 + 收住了 + 不在趋势中）——「有机会开主升浪」的候选；名字说的是
               它扫什么，「距线」只是行内读数（线的精度来自你，不来自算法）。 */}
@@ -253,18 +139,23 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
                 value={topN}
                 placeholder="全池"
                 title="上限保护: 留空 = 全池(扫描整个品种池后再粗筛)"
-                onChange={(event) => setTopN(event.target.value)}
+                onChange={(event) => onTopNChange(event.target.value)}
               />
             </label>
             <label>
               最低成交额
-              <input type="number" min="0" value={minQuoteVolume24h} onChange={(event) => setMinQuoteVolume24h(event.target.value)} />
+              <input
+                type="number"
+                min="0"
+                value={minQuoteVolume24h}
+                onChange={(event) => onMinQuoteVolume24hChange(event.target.value)}
+              />
             </label>
           </>
         )}
         <label>
           扫描时间点
-          <input type="datetime-local" value={anchorInput} onChange={(event) => setAnchorInput(event.target.value)} />
+          <input type="datetime-local" value={anchorInput} onChange={(event) => onAnchorInputChange(event.target.value)} />
         </label>
       </div>
       <div className="panel-status hint coin-scan-help">
@@ -291,10 +182,10 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
           </p>
         )}
       </div>
-      <button className="save-button" disabled={scanning} onClick={() => void scan()}>
+      <button className="save-button" disabled={scanning} onClick={() => void onScan()}>
         {scanning ? '扫描中…' : '扫描'}
       </button>
-      {scanWarnings.length > 0 && scanWarnings.map((warning) => (
+      {warnings.length > 0 && warnings.map((warning) => (
         <p key={warning} className="panel-status warn">{warning}</p>
       ))}
       {error && <p className="panel-status bad">{error}</p>}
@@ -305,6 +196,13 @@ export function CoinScanPanel({ scope, onScopeChange, onScanned, onSourceChange 
 export type CoinScanResultsProps = {
   /** The shrink scan's response OR the watch view's — both render through this table. */
   result: ScanResponse | LevelWatchResponse | null;
+  /**
+   * The snapshot the displayed result came from. Presentation-only context
+   * (scope, source, scannedAt, anchor / 扫描时点) is read from HERE, never from
+   * the live form controls, and the rows still come from `result`. Omitted by
+   * standalone callers / legacy tests → no context line is rendered.
+   */
+  snapshot?: ScanSnapshot;
   leaderCoins: string[];
   onToggleLeaderCoin: (instrument: string) => void;
   /** Instruments the user manually demoted (日线结构不适合做多); rendered last and dimmed. */
@@ -327,7 +225,7 @@ function isLevelWatchResult(result: ScanResponse | LevelWatchResponse): result i
   return result.params.method === 'watch';
 }
 
-export function CoinScanResults({ result, leaderCoins, onToggleLeaderCoin, demotedCoins, onToggleDemotedCoin, onDrawLevel }: CoinScanResultsProps) {
+export function CoinScanResults({ result, snapshot, leaderCoins, onToggleLeaderCoin, demotedCoins, onToggleDemotedCoin, onDrawLevel }: CoinScanResultsProps) {
   const [copiedInstrument, setCopiedInstrument] = useState<string | null>(null);
   const [expandedInstrument, setExpandedInstrument] = useState<string | null>(null);
   /**
@@ -371,7 +269,7 @@ export function CoinScanResults({ result, leaderCoins, onToggleLeaderCoin, demot
     scopeLabel = null;
     missingInstruments = result.missingInstruments;
   } else {
-    scopeLabel = SCOPE_LABELS[result.params.scope ?? 'crypto'];
+    scopeLabel = SCAN_SCOPE_LABELS[result.params.scope ?? 'crypto'];
     coarse = result.coarse;
     skippedInstruments = result.skippedInstruments;
     metadataUnavailable = result.metadataUnavailable;
@@ -408,6 +306,14 @@ export function CoinScanResults({ result, leaderCoins, onToggleLeaderCoin, demot
               </button>
             )}
           </p>
+          {snapshot && (
+            <p className="coin-scan-snapshot-context">
+              {/* 标线监控 is cross-品种 and ignores scope — the snapshot's scope only
+                  restores the form there, so only 主升浪候选 (shrink) shows it. */}
+              {snapshot.method === 'shrink' ? `${SCAN_SCOPE_LABELS[snapshot.scope]} · ` : ''}
+              {snapshotContextLabel(snapshot)}
+            </p>
+          )}
           {coarse && (
             <details className="coin-scan-note coin-scan-metric-help">
               <summary>指标怎么算？</summary>

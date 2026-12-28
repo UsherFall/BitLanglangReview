@@ -11,11 +11,13 @@
 | 6 | `registerCandleRoutes` | `chart-routes.ts` |
 | 7 | `registerDrawingRoutes` | `chart-routes.ts` |
 | 8–9 | `registerFreeReplaySessionRoutes` — sessions + Paper Round Library | `free-replay-routes.ts` |
-| 10–12 | `registerScanRoutes` — scan/config, scan, market-heat | `scan-routes.ts` |
-| 13–15 | `registerBitgetRoutes` — config, sync, trades | `bitget-routes.ts` |
-| 16 | `registerVisualAnalysisRoutes` — visual run create/read/cancel/image | `visual-analysis-routes.ts` |
+| 10–13 | `registerScanRoutes` — scan/config, scan snapshots, scan, market-heat | `scan-routes.ts` |
+| 14–16 | `registerBitgetRoutes` — config, sync, trades | `bitget-routes.ts` |
+| 17 | `registerVisualAnalysisRoutes` — visual run create/read/cancel/image | `visual-analysis-routes.ts` |
 
-Preserve this exact registration order. Visual analysis is appended after every existing workflow; its run service, Store, strict Candle Reader, Chromium Renderer and Pi Runner are constructed explicitly in the root, and server shutdown disposes them. `/api/scan/config` MUST precede `/api/scan` because Connect matches prefixes. Split Replay/chart registration exists to preserve the old interleaving, not to create a second Router.
+Preserve this exact registration order. Visual analysis is appended after every existing workflow; its run service, Store, strict Candle Reader, Chromium Renderer and Pi Runner are constructed explicitly in the root, and server shutdown disposes them. Connect matches prefixes, so scan registration order is a contract: `/api/scan/config` → `/api/scan/snapshots` → `/api/scan` → `/api/market-heat`. `/api/scan/snapshots` MUST precede `/api/scan` or the broad scan route swallows it. Split Replay/chart registration exists to preserve the old interleaving, not to create a second Router.
+
+`ScanSnapshotStore` (`src/server/scan-snapshot-store.ts`, 12/28) is constructed in `configureServer` against `data/review.sqlite` beside the other stores and injected into `registerScanRoutes` as `scanSnapshots: Pick<ScanSnapshotStore, 'list' | 'save'>`; the root only constructs/injects/closes it, the scan module owns the HTTP handlers. The scan registration also receives the per-source `CoinScanService` / `MarketHeatService` maps, the startup `defaultSource`, and an injectable `now()` clock. Shutdown closes the snapshot store in `closeBundle()` and on the `httpServer` `close` event; `close()` is idempotent, so both paths are safe.
 
 `route-support.ts` owns only `send`, `readBody`, `toQueueOptions` and `tagPayload`. Dependencies enter each registration as an explicit object; Bitget key functions and sync-service creation are Adapters injected by the root so route tests never touch real keys or construct a network client.
 
@@ -31,7 +33,9 @@ Current routes:
 - `GET /api/paper/rounds` (11/04) is the 模拟单库: every CLOSED **Paper Round** across all replay sessions, merged with its saved review. Query filters: `tag`, `starred=yes|no`, `session={instrument}:{startTime}`. Answers `{ rounds, sessions, reviews, tags, tagCounts }` — `sessions` is the sessions that actually hold closed rounds (the 来源会话 dropdown, computed BEFORE filtering so narrowing never empties it), `reviews` is EVERY `paper:`-scoped review including open-round ones (the client rehydrates in-replay 单子 rows from it), and `tags`/`tagCounts` are the `paper` module scope. Round market data is derived per request by `buildPaperRoundLibrary` (`src/server/paper-rounds.ts`) from `free_replay_sessions.paper_trading_json`; only the annotations touch SQLite.
 - `POST /api/reviews` with `module: 'paper'` saves a **Paper Round** annotation, answering the same `{ review, tags, tagCounts }` shape scoped to the `paper:` prefix; `POST /api/tags/rename` and `/api/tags/delete` also accept `module: 'paper'` and rewrite paper rows through the same global tag rename/delete.
 - `GET /api/candles` returns initial, earlier, or later candlesticks. An optional `source=okx|binance` query selects the exchange (default `okx`). `binance` is the personal review path: it runs the Binance-then-OKX candidate chain of `src/server/review-candle-source.ts` (see `market-data.md`), so a symbol Binance renamed or delisted still charts from OKX; when no source has data the route answers `502 { error }` with each source's reason. An instrument that is not a `*-USDT-SWAP` symbol returns `{ candles: [] }`.
-- `GET /api/scan` runs a instrument scan (选品). Full contract in `coin-scan.md`; `method=heat` additionally echoes the resolved `source + anchor` used to freeze a later Visual Analysis Run.
+- `GET /api/scan/config` returns the server startup default source (`{ source }`) without touching the network.
+- `GET /api/scan` runs a instrument scan (选品). Full contract in `coin-scan.md`; `method=heat` additionally echoes the resolved `source + anchor + scannedAt` used to freeze a later Visual Analysis Run. A successful `shrink` / `watch` / `heat` scan saves its snapshot before answering; `box` does not write a snapshot.
+- `GET /api/scan/snapshots` returns `{ snapshots: ScanSnapshots }` — the latest valid persisted snapshot per method (`shrink` / `watch` / `heat`) from SQLite. Only `GET`; other methods get 405 and there are no write/delete endpoints (snapshots are created only as a side effect of a successful scan). A store read failure answers 500 `{ error: 'Failed to load scan snapshots' }` and writes nothing. Bad/old rows are skipped by the store, not reported as an HTTP error. See `coin-scan.md` and `persistence-and-imports.md`.
 - `POST /api/visual-analysis/runs` validates and freezes a same-source observation pool, preflights the explicitly configured image-capable/authenticated model, and answers 202; another active run answers 409.
 - `GET /api/visual-analysis/run?id=…` returns only the current public run/items/views/progress snapshot. Progress exposes every running item through `activeItems` plus fixed `itemConcurrencyLimit: 5`, while retaining the legacy first-running `currentItemId/currentInstrument`. Raw events, image base64, server image paths and authentication are not exposed.
 - `POST /api/visual-analysis/cancel` cancels by `runId`, preserving completed items and marking unstarted/current items explicitly.
@@ -117,10 +121,10 @@ Use the local `send` helper so JSON responses consistently set `content-type: ap
 
 ## Initialization
 
-On server configuration, create `data/`, load trades once from the Source Workbook, and instantiate stores/services against `data/review.sqlite`. Do not modify the Source Workbook; review data belongs in SQLite.
+On server configuration, create `data/`, load trades once from the Source Workbook, and instantiate stores/services against `data/review.sqlite`, including the `ScanSnapshotStore`. Do not modify the Source Workbook; review data belongs in SQLite.
 
 ## Tests
 
 `tests/route-test-utils.ts` captures `middlewares.use` registrations and invokes handlers with `Readable` requests plus a structural response. Use the focused `tests/*-routes.test.ts` suites for registration order, parsing, response composition and dependency wiring without booting Vite, loading a workbook, opening production SQLite or reading real Bitget keys.
 
-Required high-value anchors: review save + scoped tags, atomic Session DELETE cascade args, Candle 400 / Drawing board isolation, scan/config-before-scan + source parsing, and unconfigured Bitget queue / key validation. Existing service/store/domain tests still own deeper business rules; App-level React tests remain additional compatibility coverage, not a replacement for direct route tests.
+Required high-value anchors: review save + scoped tags, atomic Session DELETE cascade args, Candle 400 / Drawing board isolation, scan/config → snapshots → scan registration order + source parsing, scan snapshot save / transient `snapshotWarning` / failure does not overwrite the old row, and unconfigured Bitget queue / key validation. `tests/scan-routes.test.ts` pins the route order and snapshot write semantics (including a real SQLite store round-trip); `tests/scan-snapshot-store.test.ts` owns the store contract. Existing service/store/domain tests still own deeper business rules; App-level React tests remain additional compatibility coverage, not a replacement for direct route tests.

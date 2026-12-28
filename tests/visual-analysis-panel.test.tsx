@@ -132,6 +132,24 @@ describe('VisualAnalysisPanel', () => {
     expect(screen.getByText('总进度 3/3')).toBeTruthy();
   });
 
+  it('treats a missing run (404) as terminal, unlocks the entry and stops polling', async () => {
+    const onActiveChange = vi.fn();
+    const onMissingRun = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'Visual-analysis run not found' }, false, 404));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<VisualAnalysisPanel runId="run-missing" onActiveChange={onActiveChange} onMissingRun={onMissingRun} />);
+    await flush();
+    expect(onMissingRun).toHaveBeenCalledTimes(1);
+    expect(onActiveChange).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole('alert').textContent).toContain('Visual-analysis run not found');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('renders partial failures, unavailable baselines, four regimes, and accessible image close interactions', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(uiVisualSnapshot('partial'))));
     const { container } = render(<VisualAnalysisPanel runId="run-ui-1" />);

@@ -412,6 +412,8 @@ export type ScanResponse = {
    * Present only when at least one level degraded.
    */
   levelScaleNotes?: string[];
+  /** Transient warning when the result could not be saved as a snapshot. */
+  snapshotWarning?: string;
 };
 
 /**
@@ -452,5 +454,6 @@ export type LevelWatchResponse = {
    * 与 failedInstruments 是两个通道：一个叫你「换源看」，一个叫你「看这只币」。
    */
   missingInstruments?: string[];
+  /** Transient warning when the result could not be saved as a snapshot. */
+  snapshotWarning?: string;
 };
-

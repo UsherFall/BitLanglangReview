@@ -24,6 +24,7 @@ function installTestStorage() {
 
 async function openHeatScan() {
   fireEvent.click(screen.getByRole('button', { name: '选品' }));
+  await waitFor(() => expect(screen.getByLabelText('方法')).toBeTruthy());
   fireEvent.change(screen.getByLabelText('方法'), { target: { value: 'heat' } });
   fireEvent.click(screen.getByRole('button', { name: '扫描' }));
   await waitFor(() => expect(screen.getByText('选品结果 · 活跃度')).toBeTruthy());
@@ -54,6 +55,7 @@ describe('App visual-analysis integration', () => {
       if (url.startsWith('/api/trades?')) return Promise.resolve(jsonResponse({ trades: [], instruments: [], tags: [], tagCounts: {} }));
       if (url === '/api/free-replay/sessions') return Promise.resolve(jsonResponse([]));
       if (url === '/api/scan/config') return Promise.resolve(jsonResponse({ source: 'binance' }));
+      if (url === '/api/scan/snapshots') return Promise.resolve(jsonResponse({ snapshots: {} }));
       if (url.startsWith('/api/scan?')) return Promise.resolve(jsonResponse(heat));
       if (url === '/api/visual-analysis/runs') return createDeferred.promise;
       if (url.startsWith('/api/visual-analysis/run?')) {
@@ -77,6 +79,7 @@ describe('App visual-analysis integration', () => {
       createDeferred.resolve(jsonResponse({ runId, ...running }, true, 202));
       await createDeferred.promise;
     });
+    expect(window.localStorage.getItem('visual-analysis-run-id')).toBe(JSON.stringify(runId));
     await waitFor(() => expect(screen.getByLabelText('AI 行情分析面板')).toBeTruthy());
     const createCall = fetchMock.mock.calls.find(([url]) => String(url) === '/api/visual-analysis/runs');
     const request = JSON.parse(String(createCall?.[1]?.body));
@@ -103,6 +106,7 @@ describe('App visual-analysis integration', () => {
       if (url.startsWith('/api/trades?')) return Promise.resolve(jsonResponse({ trades: [], instruments: [], tags: [], tagCounts: {} }));
       if (url === '/api/free-replay/sessions') return Promise.resolve(jsonResponse([]));
       if (url === '/api/scan/config') return Promise.resolve(jsonResponse({ source: 'binance' }));
+      if (url === '/api/scan/snapshots') return Promise.resolve(jsonResponse({ snapshots: {} }));
       if (url.startsWith('/api/scan?')) return Promise.resolve(jsonResponse(heat));
       if (url === '/api/visual-analysis/runs') {
         if (failCreate) return Promise.resolve(jsonResponse({ error: '视觉模型配置无效' }, false, 400));

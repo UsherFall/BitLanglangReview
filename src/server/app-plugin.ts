@@ -40,6 +40,7 @@ import { PiVisualAgentRunner } from './pi-visual-agent';
 import { ReviewStore } from './review-store';
 import { registerReviewRoutes } from './review-routes';
 import { registerScanRoutes } from './scan-routes';
+import { ScanSnapshotStore } from './scan-snapshot-store';
 import { loadTradesFromWorkbook } from './trade-import';
 import { VisualAnalysisRunService } from './visual-analysis-service';
 import { VisualAnalysisStore } from './visual-analysis-store';
@@ -58,6 +59,7 @@ export type TradingReviewApiPluginOptions = {
 
 export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = {}): Plugin {
   let visualAnalysisService: VisualAnalysisRunService | undefined;
+  let scanSnapshotStore: ScanSnapshotStore | undefined;
   return {
     name: 'trading-review-api',
     async closeBundle() {
@@ -65,6 +67,8 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       // listener below covers callers that close only the listening socket.
       await visualAnalysisService?.dispose();
       visualAnalysisService = undefined;
+      scanSnapshotStore?.close();
+      scanSnapshotStore = undefined;
     },
     configureServer(server) {
       fs.mkdirSync(resolveDataPath(), { recursive: true });
@@ -90,6 +94,8 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
         bitget: { tickerSource: bitgetTickerSource, candleSource: bitgetCandleSource, gate: bitgetMarketRateGate, dailyGrid: 'shanghai' },
       };
       const drawingStore = new DrawingStore(resolveDataPath('review.sqlite'));
+      const scanSnapshots = new ScanSnapshotStore(resolveDataPath('review.sqlite'));
+      scanSnapshotStore = scanSnapshots;
       const coinScanServices = buildPerSource((source) => {
         const { tickerSource, candleSource, gate } = marketSources[source];
         return new CoinScanService(tickerSource, candleSource, gate, drawingStore);
@@ -149,7 +155,7 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       registerDrawingRoutes(server, chartDependencies);
 
       registerFreeReplaySessionRoutes(server, { freeReplaySessionStore, reviewStore, scopedReviewsForModule });
-      registerScanRoutes(server, { defaultSource, coinScanServices, marketHeatServices });
+      registerScanRoutes(server, { defaultSource, coinScanServices, marketHeatServices, scanSnapshots });
 
       const bitgetDependencies: BitgetRoutesDependencies = {
         bitgetPositionStore,
@@ -186,6 +192,7 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       registerVisualAnalysisRoutes(server, { service: visualAnalysisService });
       server.httpServer?.once('close', () => {
         void visualAnalysisService?.dispose();
+        scanSnapshots.close();
       });
     },
   };

@@ -1,4 +1,9 @@
+import type { ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
+import {
+  SCAN_SNAPSHOT_VERSION,
+  type ScanSnapshot,
+} from '../domain/scan-snapshot';
 import {
   defaultScanParams,
   isMarketDataSource,
@@ -9,12 +14,20 @@ import {
 import type { CoinScanService } from './coin-scan-service';
 import type { MarketHeatService } from './market-heat-service';
 import { send } from './route-support';
+import type { ScanSnapshotStore } from './scan-snapshot-store';
 
 export type ScanRoutesDependencies = {
   defaultSource: MarketDataSource;
   coinScanServices: Record<MarketDataSource, CoinScanService>;
   marketHeatServices: Record<MarketDataSource, MarketHeatService>;
+  /** Latest per-method scan snapshots; shared with the page's hydration GET. */
+  scanSnapshots: Pick<ScanSnapshotStore, 'list' | 'save'>;
+  /** Clock used for generated scan/save timestamps; injectable for tests. */
+  now?: () => number;
 };
+
+/** Transient warning added to a computed result when its snapshot could not be saved. */
+export const SCAN_SNAPSHOT_SAVE_WARNING = '本次结果未能保存，刷新后可能只看到上次结果';
 
 function parseOptionalNumber(value: string | null): number | undefined {
   if (value === null || value.trim() === '') return undefined;
@@ -23,11 +36,40 @@ function parseOptionalNumber(value: string | null): number | undefined {
 }
 
 export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDependencies): void {
-  const { defaultSource, coinScanServices, marketHeatServices } = deps;
-  // Prefix matching requires config BEFORE the broader scan route.
+  const { defaultSource, coinScanServices, marketHeatServices, scanSnapshots } = deps;
+  const now = deps.now ?? (() => Date.now());
+
+  /**
+   * Persists a successful scan before answering. A persistence failure (or a
+   * snapshot-validation failure) must not hide the already computed result:
+   * the response stays 200 and carries a transient `snapshotWarning`, while
+   * the store keeps its previous row when it could not be overwritten.
+   */
+  function saveAndSend(res: ServerResponse, result: object, build: () => ScanSnapshot): void {
+    let warning: string | undefined;
+    try {
+      scanSnapshots.save(build());
+    } catch (error) {
+      console.warn('[scan-snapshot] failed to save scan snapshot:', error);
+      warning = SCAN_SNAPSHOT_SAVE_WARNING;
+    }
+    send(res, 200, warning ? { ...result, snapshotWarning: warning } : result);
+  }
+
+  // Prefix matching requires config and snapshots BEFORE the broader scan route.
   server.middlewares.use('/api/scan/config', async (req, res) => {
     if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
     send(res, 200, { source: defaultSource });
+  });
+
+  server.middlewares.use('/api/scan/snapshots', async (req, res) => {
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    try {
+      send(res, 200, { snapshots: scanSnapshots.list() });
+    } catch (error) {
+      console.warn('[scan-snapshot] failed to load scan snapshots:', error);
+      send(res, 500, { error: 'Failed to load scan snapshots' });
+    }
   });
 
   server.middlewares.use('/api/scan', async (req, res) => {
@@ -50,9 +92,23 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
         return send(res, 400, { error: 'Invalid scan parameters' });
       }
       try {
-        const resolvedAnchor = anchor ?? Date.now();
+        const resolvedAnchor = anchor ?? now();
         const result = await marketHeatServices[source].computeHeat({ anchor: resolvedAnchor });
-        send(res, 200, { ...result, source, anchor: resolvedAnchor });
+        // `scannedAt` belongs to the coin-scan heat response only, and is
+        // generated before the payload doubles as the saved snapshot data.
+        const scannedAt = new Date(now()).toISOString();
+        const payload = { ...result, source, anchor: resolvedAnchor, scannedAt };
+        saveAndSend(res, payload, () => ({
+          version: SCAN_SNAPSHOT_VERSION,
+          method: 'heat',
+          scope: 'crypto',
+          source,
+          anchor: resolvedAnchor,
+          anchorExplicit: anchor !== undefined,
+          scannedAt,
+          savedAt: new Date(now()).toISOString(),
+          data: payload,
+        }));
       } catch (error) {
         send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
       }
@@ -64,7 +120,20 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
         return send(res, 400, { error: 'Invalid scan parameters' });
       }
       try {
-        send(res, 200, await coinScanServices[source].scanWatch({ method: 'watch', source, anchor }));
+        const result = await coinScanServices[source].scanWatch({ method: 'watch', source, anchor });
+        saveAndSend(res, result, () => ({
+          version: SCAN_SNAPSHOT_VERSION,
+          method: 'watch',
+          // The watch list crosses scopes and does not echo scope; the route's
+          // resolved scope is the only snapshot metadata for it.
+          scope,
+          source,
+          anchor: result.params.anchor as number,
+          anchorExplicit: anchor !== undefined,
+          scannedAt: result.scannedAt,
+          savedAt: new Date(now()).toISOString(),
+          data: result,
+        }));
       } catch (error) {
         send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
       }
@@ -123,7 +192,17 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
         minQuoteVolume24h,
         anchor,
       });
-      send(res, 200, result);
+      saveAndSend(res, result, () => ({
+        version: SCAN_SNAPSHOT_VERSION,
+        method: 'shrink',
+        scope,
+        source,
+        anchor: result.params.anchor as number,
+        anchorExplicit: anchor !== undefined,
+        scannedAt: result.scannedAt,
+        savedAt: new Date(now()).toISOString(),
+        data: result,
+      }));
     } catch (error) {
       send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
     }

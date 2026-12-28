@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VisualAnalysisSnapshot } from '../domain/visual-analysis';
 import {
+  VisualAnalysisApiError,
   cancelVisualAnalysisRun,
   fetchVisualAnalysisRun,
   isVisualAnalysisRunActive,
@@ -15,6 +16,7 @@ function errorMessage(error: unknown, fallback: string): string {
 export function useVisualAnalysisRun(
   runId: string | null,
   onActiveChange?: (active: boolean) => void,
+  onMissingRun?: () => void,
 ) {
   const [snapshot, setSnapshot] = useState<VisualAnalysisSnapshot | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
@@ -27,10 +29,15 @@ export function useVisualAnalysisRun(
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollControllerRef = useRef<AbortController | null>(null);
   const onActiveChangeRef = useRef(onActiveChange);
+  const onMissingRunRef = useRef(onMissingRun);
 
   useEffect(() => {
     onActiveChangeRef.current = onActiveChange;
   }, [onActiveChange]);
+
+  useEffect(() => {
+    onMissingRunRef.current = onMissingRun;
+  }, [onMissingRun]);
 
   useEffect(() => {
     cancelInFlightRef.current = false;
@@ -65,6 +72,16 @@ export function useVisualAnalysisRun(
         shouldContinue = isVisualAnalysisRunActive(next.run.status);
       } catch (error) {
         if (disposed || generation !== generationRef.current || request !== latestRequestRef.current) return;
+        if (error instanceof VisualAnalysisApiError && error.status === 404) {
+          // A stored pointer can outlive its run (database reset, deleted run).
+          // Stop polling and let the owner clear the pointer instead of showing
+          // a permanent error and looping against a missing run forever.
+          shouldContinue = false;
+          onActiveChangeRef.current?.(false);
+          onMissingRunRef.current?.();
+          setPollError(errorMessage(error, '读取 AI 行情分析失败'));
+          return;
+        }
         setPollError(errorMessage(error, '读取 AI 行情分析失败'));
       } finally {
         if (pollControllerRef.current === controller) pollControllerRef.current = null;

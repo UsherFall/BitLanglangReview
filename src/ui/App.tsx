@@ -11,8 +11,6 @@ import {
   reviewSourceKeyOf,
   reviewSourceLabel,
 } from '../domain/review-source';
-import type { ScanResponse } from '../domain/coin-scan';
-import { DEFAULT_MARKET_DATA_SOURCE, type MarketDataSource, type ScanScope } from '../domain/scan-scope';
 import type { CreateVisualAnalysisRunInput } from '../domain/visual-analysis';
 import type { ChartDrawing, ChartPoint } from '../domain/drawing';
 import type { TradeReview } from '../domain/review';
@@ -29,13 +27,15 @@ import { chartMarketContext } from './chart-market-context';
 import { cursorAnchoredLogicalRange, cursorAnchoredTimeRange, visibleBarCountForLogicalRange, visibleBarCountForWidth } from './chart-time-scale';
 import { fetchCandles, ServerCandleError } from './candle-fetch';
 import { candlestickAtTime, formatCandlestickPrice, formatHoverPricePercentage, hoverPricePercentage } from './candlestick-readout';
-import { CoinScanPanel, CoinScanResults, type ScanResult } from './CoinScanPanel';
+import { CoinScanPanel, CoinScanResults } from './CoinScanPanel';
 import { nextMagnetMode, type MagnetMode } from './drawing-snap';
 import { useChartDrawings } from './chart-drawing';
 import { HeatScanResults } from './HeatScanResults';
 import { VisualAnalysisPanel } from './VisualAnalysisPanel';
 import { createVisualAnalysisRun, isVisualAnalysisRunActive } from './visual-analysis-api';
-import { BoxScanResults } from './BoxScanResults';
+import { loadStoredVisualAnalysisRunId, storeVisualAnalysisRunId } from './visual-analysis-run-pointer';
+import { useScanWorkspace } from './use-scan-workspace';
+import { snapshotContextLabel } from './scan-snapshot-view';
 import { BitgetControlBar } from './BitgetControlBar';
 import { BcoinControlBar } from './BcoinControlBar';
 import { FreeReplayPanel } from './FreeReplayPanel';
@@ -242,6 +242,13 @@ export function App() {
     setVisualAnalysisActive(active);
   }
 
+  /** A restored run pointer that 404s is dead; stop showing it and allow a new run. */
+  function handleMissingVisualAnalysisRun() {
+    setVisualAnalysisRunId(null);
+    storeVisualAnalysisRunId(null);
+    updateVisualAnalysisActive(false);
+  }
+
   async function startVisualAnalysis(input: CreateVisualAnalysisRunInput): Promise<void> {
     if (visualAnalysisStartingRef.current || visualAnalysisActiveRef.current) return;
     visualAnalysisStartingRef.current = true;
@@ -250,6 +257,7 @@ export function App() {
     try {
       const response = await createVisualAnalysisRun(input);
       setVisualAnalysisRunId(response.runId);
+      storeVisualAnalysisRunId(response.runId);
       updateVisualAnalysisActive(isVisualAnalysisRunActive(response.run.status));
     } catch (error) {
       setVisualAnalysisStartError(error instanceof Error ? error.message : '创建 AI 行情分析失败');
@@ -281,24 +289,21 @@ export function App() {
   // Bumped when a reveal has no further candlestick to show, so the chart
   // retries the future fetch instead of ignoring the click silently.
   const [futureRetryToken, setFutureRetryToken] = useState(0);
-  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  // The scan form, per-method saved snapshots and manual scan request live in
+  // one workspace owner; App only hands them to the panel/results and uses the
+  // selected source for the level drawer.
+  const scan = useScanWorkspace(reviewMode === 'scan');
   // The server owns execution. App keeps only the current id and entry rails so
-  // leaving 选品 never cancels, clears, or reconstructs the background run.
-  const [visualAnalysisRunId, setVisualAnalysisRunId] = useState<string | null>(null);
+  // leaving 选品 never cancels, clears, or reconstructs the background run. The
+  // pointer to that run survives a page reload in localStorage.
+  const [visualAnalysisRunId, setVisualAnalysisRunId] = useState<string | null>(() => loadStoredVisualAnalysisRunId());
   const [visualAnalysisStarting, setVisualAnalysisStarting] = useState(false);
-  const [visualAnalysisActive, setVisualAnalysisActive] = useState(false);
+  // While a restored run id is being verified, treat it as active so the AI
+  // entry cannot fire a duplicate create request before the first poll lands.
+  const [visualAnalysisActive, setVisualAnalysisActive] = useState(() => loadStoredVisualAnalysisRunId() !== null);
   const [visualAnalysisStartError, setVisualAnalysisStartError] = useState<string | null>(null);
   const visualAnalysisStartingRef = useRef(false);
-  const visualAnalysisActiveRef = useRef(false);
-  // 选品 sub-module (加密 / 股票). Held here so the parameter panel and the result
-  // panel always describe the same scan; switching clears the stale result.
-  const [scanScope, setScanScope] = useState<ScanScope>('crypto');
-  /**
-   * The venue the 选品 scan runs against (10/21). The level drawer draws
-   * on a chart, and that chart must come from the SAME venue: the line's
-   * price and the scan's candles then share one price basis.
-   */
-  const [scanSource, setScanSource] = useState<MarketDataSource>(DEFAULT_MARKET_DATA_SOURCE);
+  const visualAnalysisActiveRef = useRef(visualAnalysisActive);
   // Bumped by the Bitget sync bar so the trade queue refetches after a sync.
   const [tradeRefreshToken, setTradeRefreshToken] = useState(0);
   const {
@@ -741,6 +746,7 @@ export function App() {
   const freeReplayCurrentCandle = freeReplay ? currentCursorCandle(freeReplayCandles, freeReplay.cursorTime) : null;
   const replayEnded = reviewStatus === 'ended';
   const paperStats = paperTradingStats(paperTrading, freeReplayCurrentCandle);
+  const scanResult = scan.result;
   // 11/02 标记层换成交割单复盘管线：点集纯函数锚定到包含成交时刻的已加载K线
   // （修复跨周期做单后标记左移一根粗蜡烛），隐藏眼睛只留焦点单。
   // 10-30：锚定数据集 = 图表的活动数据集 —— 焦点态下焦点单的开仓点在游标窗口
@@ -901,17 +907,28 @@ export function App() {
         </div>
           </>
         ) : reviewMode === 'scan' ? (
-          <CoinScanPanel
-            scope={scanScope}
-            onScopeChange={(next) => {
-              // A result belongs to the scope it was scanned in; never show it
-              // under the other sub-module.
-              setScanResult(null);
-              setScanScope(next);
-            }}
-            onScanned={setScanResult}
-            onSourceChange={setScanSource}
-          />
+          scan.ready ? (
+            <CoinScanPanel
+              scope={scan.scope}
+              source={scan.source}
+              method={scan.method}
+              topN={scan.topN}
+              minQuoteVolume24h={scan.minQuoteVolume24h}
+              anchorInput={scan.anchorInput}
+              scanning={scan.scanning}
+              error={scan.error}
+              warnings={[...scan.warnings, ...(scan.hydrationWarning ? [scan.hydrationWarning] : [])]}
+              onScopeChange={scan.changeScope}
+              onSourceChange={scan.changeSource}
+              onMethodChange={scan.changeMethod}
+              onTopNChange={scan.setTopN}
+              onMinQuoteVolume24hChange={scan.setMinQuoteVolume24h}
+              onAnchorInputChange={scan.setAnchorInput}
+              onScan={() => { void scan.scan(); }}
+            />
+          ) : (
+            <p className="panel-status hint">正在恢复上次扫描…</p>
+          )
         ) : (                                  
           <FreeReplayPanel
             timeframe={timeframe}
@@ -1024,24 +1041,29 @@ export function App() {
           <div className="empty-state">选择交易对和开始时间，开始回溯复盘</div>
         ) : reviewMode === 'scan' ? (
           <>
-            {scanResult && scanResult.method === 'heat' ? (
+            {!scan.ready ? (
+              <div className="empty-state">正在恢复上次扫描…</div>
+            ) : scanResult && scanResult.method === 'heat' ? (
               <HeatScanResults
                 result={scanResult.data}
-                label={scanResult.anchorLabel}
+                label={snapshotContextLabel(scanResult)}
                 onOpenChart={openLevelDrawer}
                 onStartVisualAnalysis={startVisualAnalysis}
                 visualAnalysisStarting={visualAnalysisStarting}
                 visualAnalysisActive={visualAnalysisActive}
                 visualAnalysisStartError={visualAnalysisStartError}
                 visualAnalysisPanel={visualAnalysisRunId ? (
-                  <VisualAnalysisPanel runId={visualAnalysisRunId} onActiveChange={updateVisualAnalysisActive} />
+                  <VisualAnalysisPanel
+                    runId={visualAnalysisRunId}
+                    onActiveChange={updateVisualAnalysisActive}
+                    onMissingRun={handleMissingVisualAnalysisRun}
+                  />
                 ) : null}
               />
-            ) : scanResult && scanResult.method === 'box' ? (
-              <BoxScanResults result={scanResult.data} />
             ) : (
               <CoinScanResults
                 result={scanResult ? scanResult.data : null}
+                snapshot={scanResult ?? undefined}
                 leaderCoins={leaderCoins}
                 onToggleLeaderCoin={toggleLeaderCoin}
                 demotedCoins={demotedCoins}
@@ -1073,7 +1095,7 @@ export function App() {
                   <OtherCoinChart
                     entryTime={new Date().toISOString()}
                     timeframe={drawTimeframe}
-                    candleSource={scanSource}
+                    candleSource={scan.source}
                     initialInstrument={drawTarget}
                     drawable
                     // 扫描板的线：只有这里画的线进「距线」测量（10/26 板隔离）。

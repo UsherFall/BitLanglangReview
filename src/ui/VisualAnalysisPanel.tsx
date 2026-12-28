@@ -61,11 +61,13 @@ function timeLabel(epochMs: number): string {
 }
 
 /** Current-run UI only: no history browser and no browser-side task state machine. */
-export function VisualAnalysisPanel({ runId, onActiveChange }: {
+export function VisualAnalysisPanel({ runId, onActiveChange, onMissingRun }: {
   runId: string | null;
   onActiveChange?: (active: boolean) => void;
+  /** Called once when the server reports this run id no longer exists (404). */
+  onMissingRun?: () => void;
 }) {
-  const { snapshot, pollError, cancelError, cancelling, cancel } = useVisualAnalysisRun(runId, onActiveChange);
+  const { snapshot, pollError, cancelError, cancelling, cancel } = useVisualAnalysisRun(runId, onActiveChange, onMissingRun);
   const [expanded, setExpanded] = useState(true);
   const [selectedView, setSelectedView] = useState<VisualAnalysisView | null>(null);
   const closeSelectedView = useCallback(() => setSelectedView(null), []);

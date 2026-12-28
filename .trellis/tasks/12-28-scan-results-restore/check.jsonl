@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/server/coin-scan.md", "reason": "Check restored snapshot fidelity and scan failure preservation"}
+{"file": ".trellis/spec/server/api-plugin.md", "reason": "Check prefix route order and dependency injection"}
+{"file": ".trellis/spec/server/persistence-and-imports.md", "reason": "Check store isolation, corruption handling and no existing table changes"}
+{"file": ".trellis/spec/server/visual-analysis.md", "reason": "Check AI run recovery does not violate single-active-run semantics"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Check workspace ownership, localStorage boundaries and stale state"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Run full verification gates"}

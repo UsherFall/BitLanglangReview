@@ -22,6 +22,7 @@ export function uiHeatPayload(rows: HeatRow[]): HeatScanPayload {
   return {
     source: 'binance',
     anchor: UI_ANALYSIS_ANCHOR,
+    scannedAt: new Date(UI_ANALYSIS_ANCHOR + 1000).toISOString(),
     tier: 'hot',
     stats: {
       poolSize: rows.length,

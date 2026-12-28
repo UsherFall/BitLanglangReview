@@ -17,12 +17,15 @@ The automatic convergence detector is GONE (10/20): nine attempts failed and the
 
 **Candle series is session-only** (09/16): for a session-gated instrument the detector never sees candles that contain no trading time — closed-market stretches are dropped from the series before any measure runs, and 2× the raw window is requested to compensate. Ungated classes (crypto, commodity) keep every candle. See "Design Decisions".
 
-This contract covers `src/server/coin-scan-service.ts`, the `/api/scan` route in `src/server/scan-routes.ts`, the pure algorithm in `src/domain/coin-scan.ts` and `src/domain/level-alert.ts`, and the UI in `src/ui/CoinScanPanel.tsx`.
+This contract covers `src/server/coin-scan-service.ts`, the `/api/scan` and `/api/scan/snapshots` routes in `src/server/scan-routes.ts`, the pure algorithm in `src/domain/coin-scan.ts` and `src/domain/level-alert.ts`, the persisted scan snapshot contract in `src/domain/scan-snapshot.ts` and `src/server/scan-snapshot-store.ts`, and the UI in `src/ui/CoinScanPanel.tsx` plus the workspace hook `src/ui/use-scan-workspace.ts` and its pure helpers in `src/ui/scan-snapshot-view.ts`.
 
 ## 2. Signatures
 
 - Route: `GET /api/scan` (no `timeframe` param — the scan always covers `scanTimeframes`)
 - Bootstrap route: `GET /api/scan/config` → `{ source: MarketDataSource }` (the server's startup source; never touches the network). Registered **before** `/api/scan` — connect matches by path prefix, so the scan route would otherwise swallow it.
+- Snapshot read route (12/28): `GET /api/scan/snapshots` → `{ snapshots: ScanSnapshots }` — the latest valid saved snapshot per method. Registered **after** `/api/scan/config` and **before** `/api/scan`; the prefix order is `config → snapshots → scan → market-heat`.
+- Snapshot types/guard (`src/domain/scan-snapshot.ts`): `SCAN_SNAPSHOT_VERSION = 1`, `SCAN_SNAPSHOT_METHODS = ['shrink', 'watch', 'heat']`, `ScanSnapshot`, `ScanSnapshots`, `ScanSnapshotsResponse`, `isScanSnapshot`, `isScanSnapshotMethod`, `readScanSnapshots`.
+- Snapshot store (`src/server/scan-snapshot-store.ts`): `ScanSnapshotStore.save(snapshot)`, `.list(): ScanSnapshots`, `.close()`; table contract in `persistence-and-imports.md`.
 - Candidate scan: `CoinScanService.scanShrink(params: ShrinkScanParams): Promise<ScanResponse>`
 - Watch view: `CoinScanService.scanWatch(params: LevelWatchParams): Promise<LevelWatchResponse>` (10/21)
 - Box-braces scan: `CoinScanService.scanBoxBrace(params: BoxBraceScanParams): Promise<BoxBraceScanResponse>` (see the box section below)
@@ -47,9 +50,9 @@ Non-numeric params fall back to the pair's default — `minQuoteVolume24h` to th
 
 `scope` decides the universe, not the data source: every source serves both scopes now. Binance classifies via `exchangeInfo` metadata, **Bitget (the default since 10/12) via the contracts endpoint's `isRwa` flag — two buckets, CRYPTO vs US_EQUITY** (see `market-data.md`), and OKX leaves instruments unclassified (everything reads as crypto-like, so its equity pool is empty). `crypto` = every scannable class that is not a US/Korean equity, **including instruments whose class is unknown** (metadata outage) — the pre-09/16 conservative fallback. `equity` = `US_EQUITY` + `KR_EQUITY` only. The two pools never overlap, and classes outside the pool policy appear in neither. Under the Bitget default, RWA contracts (US stocks, and — by the two-bucket rule — gold/oil/indices/FX/HK/JP/pre-IPO) sit in the equity scope gated to 04:00–20:00 ET.
 
-`method=heat` responds with `MarketHeatResult` (`domain/market-heat.ts`) instead — the overall market-temperature reading for the fixed Top80 pool at `anchor`, computed against the **request-selected `source`** (the whole 选品 module moves together, 10/12; UI renders it through the shared `MarketHeatView`). Only `source` and `anchor` apply for heat (still crypto-scope only).
+`method=heat` responds with `HeatScanPayload` (`MarketHeatResult & { source, anchor, scannedAt, snapshotWarning? }`, `domain/market-heat.ts`) instead — the overall market-temperature reading for the fixed Top80 pool at `anchor`, computed against the **request-selected `source`** (the whole 选品 module moves together, 10/12; UI renders it through the shared `MarketHeatView`). Only `source` and `anchor` apply for heat (still crypto-scope only); the route adds `source`, the resolved `anchor`, generated `scannedAt`, and (only when snapshot saving fails) `snapshotWarning`. `GET /api/market-heat` is a different, bare `MarketHeatResult` — see `market-heat.md`.
 
-`method=watch` responds with `LevelWatchResponse` (`domain/coin-scan.ts`, 10/21) — rows are the drawn-line instruments, NOT the coarse screen's survivors. Only `source` and `anchor` apply: `scope` is accepted but ignored (the watch list crosses sub-modules), and `topN` / `minQuoteVolume24h` are not read. A marked instrument the current source cannot resolve is reported in `missingInstruments` rather than dropped; a fetch failure drops the row and is reported in `failedInstruments` (the same isolation rule as the scan's stage 2).
+`method=watch` responds with `LevelWatchResponse` (`domain/coin-scan.ts`, 10/21) — rows are the drawn-line instruments, NOT the coarse screen's survivors. Only `source` and `anchor` apply: `scope` is accepted but ignored (the watch list crosses sub-modules), and `topN` / `minQuoteVolume24h` are not read. A marked instrument the current source cannot resolve is reported in `missingInstruments` rather than dropped; a fetch failure drops the row and is reported in `failedInstruments` (the same isolation rule as the scan's stage 2). The route still records the resolved `scope` as the watch snapshot's metadata.
 
 `source` is resolved **per request** in the route (validated with `isMarketDataSource`; absent/illegal → startup source), which picks a pre-built `{ tickerSource, candleSource, gate }` trio and the matching `CoinScanService` / `MarketHeatService` instance (`Record<MarketDataSource, …>`). Both services are stateless across requests; `MarketHeatService`'s anchor cache is therefore isolated per source. The echoed `params.source` rides along so the UI can label a result's venue and results from different sources are not silently compared.
 
@@ -87,6 +90,7 @@ type ScanResponse = {
   failedInstruments?: string[];  // 10/13 — candles could not be fetched (timeout / network / exchange business error): the instrument is dropped from THIS scan, not from the pool
   metadataUnavailable?: boolean; // present only when the ticker snapshot carried no instrument classes => gating was off
   levelScaleNotes?: string[];    // 10/21 — why a drawn level could not be carried into this source's price basis (measured unscaled)
+  snapshotWarning?: string;      // 12/28 — transient: only when saving this result as a snapshot failed; never part of a saved snapshot
 };
 type LevelWatchResponse = {      // 10/21 — method=watch (标线监控)
   scanned: ScanRow[];            // the drawn-line instruments; same sort key as the scan (closest line first)
@@ -96,6 +100,7 @@ type LevelWatchResponse = {      // 10/21 — method=watch (标线监控)
   failedInstruments?: string[];  // same rule as the scan's stage 2: the ROW is dropped, reported here
   levelScaleNotes?: string[];
   missingInstruments?: string[]; // marked instruments the current source cannot resolve (canonical names) — a third channel: the reaction is "switch source", not "look at the coin"
+  snapshotWarning?: string;      // 12/28 — transient save-failure warning, same rule as ScanResponse
 };
 type CoarseSummary = {
   windowDays: number;            // T = 23 (1D bars)
@@ -266,6 +271,58 @@ scanWatch(params):                                   // 标线监控 (10/21)
 - A **"current" scan** (anchor near `Date.now()`) whose newest cached bar lags the anchor by more than two steps is STALE — a previous scan populated the store, and repeat scans would otherwise return old bars forever. Such a cache is refreshed from the exchange before use.
 - A **historical anchor** (a fixed point in the past) is always fresh: that data never changes, and the cache is reused.
 
+### Scan snapshots: keep the latest result per method (12/28)
+
+Every successful 选品 scan is treated as an immutable result snapshot. The server keeps the latest snapshot per method (`shrink` / `watch` / `heat`) in SQLite and the page rehydrates from it on entering 选品; restoring never calls `/api/scan` — only a click on 「扫描」 issues a new request and overwrites that method's snapshot.
+
+```ts
+type ScanSnapshotBase = {
+  version: 1;
+  scope: ScanScope;
+  source: MarketDataSource;
+  anchor: number;            // resolved scan anchor, epoch ms
+  anchorExplicit: boolean;   // the request carried a valid explicit anchor
+  scannedAt: string;         // result time; equals the response's scannedAt
+  savedAt: string;           // when the server stored this snapshot
+};
+type ScanSnapshot =
+  | (ScanSnapshotBase & { method: 'shrink'; data: ScanResponse })
+  | (ScanSnapshotBase & { method: 'watch'; data: LevelWatchResponse })
+  | (ScanSnapshotBase & { method: 'heat'; data: HeatScanPayload });
+type ScanSnapshots = Partial<Record<ScanSnapshotMethod, ScanSnapshot>>;
+type ScanSnapshotsResponse = { snapshots: ScanSnapshots };
+```
+
+Storage is the independent `scan_snapshots` table in `data/review.sqlite` (method primary key, version, saved_at, snapshot_json; one row per method; WAL). The full schema, upsert and bad-row rules live in `persistence-and-imports.md`; the route wiring/close order is in `api-plugin.md`.
+
+**What is saved.** After `scanShrink` / `scanWatch` / `computeHeat` succeeds and before `send(200, ...)`, the route builds the snapshot from the server-resolved values and calls `scanSnapshots.save(...)`:
+
+| snapshot field | shrink | watch | heat |
+| --- | --- | --- | --- |
+| `method` | `'shrink'` | `'watch'` | `'heat'` |
+| `scope` | route-resolved scope | route-resolved scope (the watch response does not echo scope) | `'crypto'` |
+| `source` | route-resolved source | route-resolved source | route-resolved source |
+| `anchor` | response `params.anchor` | response `params.anchor` | route-resolved `anchor` echoed into the payload |
+| `anchorExplicit` | request carried a valid anchor | same | same |
+| `scannedAt` | response `scannedAt` | response `scannedAt` | route-generated ISO, echoed into the payload |
+| `savedAt` | storage time | storage time | storage time |
+
+- Only successful scans save: invalid params (`400`), unsupported methods (`400`) and service/network failures (`502`) never write, and the previous snapshot for that method stays. `method=box` is out of snapshot scope — its 200 response is unchanged and no snapshot is written. Upsert is by `method`, so each successful scan replaces only its own method. No endpoint accepts a client-supplied snapshot; the route never persists a client echo.
+- **`anchorExplicit` comes from the request, not from `anchor === now`.** It is `true` only when the query carried a valid anchor (`parseOptionalNumber` produced a finite number and the route's `> 0` check passed); absent / empty / non-numeric anchors fall back to no anchor, `false`, with the resolved live anchor. An explicit anchor equal to `now` is still `anchorExplicit: true`. A restored realtime snapshot (`false`) gets `anchorInput=''` so the next manual scan means now and its result is labelled 「扫描时点」; an explicit one restores the local `datetime-local` value and is labelled 「锚点」.
+- **Save failure is visible, not silent.** If saving throws (SQLite error or the store's `isScanSnapshot` guard rejects the snapshot), the response is still `200` with the computed result plus transient `snapshotWarning` = `本次结果未能保存，刷新后可能只看到上次结果` (logged with `console.warn`). The attempted snapshot's `data` has no `snapshotWarning`; a SQLite write failure leaves the old row untouched, and a guard rejection is refused before writing, so the old row survives too. `snapshotWarning` is never part of any snapshot and appears only on the response whose save failed. `warnings` (computation) and `snapshotWarning` (persistence) stay separate; the UI shows `data.warnings` followed by `snapshotWarning`.
+- **Time source.** `savedAt` and heat's generated `scannedAt` come from the route's injectable `now` (`deps.now`, default `Date.now`). shrink/watch `scannedAt` is the service response's value; heat's `scannedAt` is generated by the route after `computeHeat` and included in the response payload, so the saved `data` equals the 200 body. `scannedAt` is not part of `MarketHeatResult` (`computeHeat` never sets it) and `/api/market-heat` is unchanged.
+- **`data` is the exact 200 payload** for the method (for heat: `source`, `anchor`, `scannedAt` included). Heat's `topN` / volume params do not exist and are not saved; shrink/watch `data` carry their own echoed `params`.
+
+**Reading.** `GET /api/scan/snapshots` is GET-only: any other method → `405 { error: 'Method not allowed' }`; `200 { snapshots }` contains only valid methods; a store read failure → `500 { error: 'Failed to load scan snapshots' }` with a logged warning and no state change. There are no write/delete endpoints — snapshots are produced only by successful scans. The store skips (does not error on) a row whose column version is not `SCAN_SNAPSHOT_VERSION`, whose JSON fails to parse, that fails `isScanSnapshot`, or whose embedded `method` differs from the primary key; the other methods still return. Reads never delete bad rows; the next successful scan for that method overwrites them.
+
+**Guard (`isScanSnapshot`).** It validates the envelope and the fields the UI branches on: `version === 1`; `method` in the three methods; valid `scope` / `source`; finite `anchor > 0`; boolean `anchorExplicit`; non-empty parseable `scannedAt` / `savedAt`; `data.scannedAt === snapshot.scannedAt`. For shrink it checks `data.params` (`method: 'shrink'`, matching `scope` / `source` / `anchor`, numeric `minQuoteVolume24h`) and a `scanned` row array with string `instrument`; for watch, `data.params` (`method: 'watch'`, matching `source` / `anchor`) and `scanned` rows; for heat, `tier` in the five market tiers, `stats` / `skipped` records, `topGainers` / `topLosers` / `warnings` arrays, matching `data.source` / `data.anchor`, and `activityCandidates` as an array when present. It deliberately does not validate every nested market value (those are server-computed); version/method/data mismatches reject the snapshot so old or corrupt data can never render under the wrong heading. `readScanSnapshots` applies the same guard to the GET envelope, skips invalid entries, and reports `malformed` (while keeping valid methods) so the page can warn.
+
+**Client-side copy.** `buildScanSnapshot` (`src/ui/scan-snapshot-view.ts`) builds the same envelope locally from a successful `/api/scan` response for immediate display and the in-memory `snapshots[method]` map: response echoes are authoritative, request values fill omitted echo fields, `savedAt` is completion time. It strips transient `snapshotWarning` from `data` and keeps `warnings`; `collectScanWarnings` returns `data.warnings` followed by `snapshotWarning`. The authoritative persisted copy is the server's; a reload reads it back through `/api/scan/snapshots`, not localStorage. Hydration, method/scope/source transitions, manual scan, token guards and error retention are specified in `state-management.md`.
+
+**Result context.** `anchorScanLabel(snapshot)` gives `锚点 YYYY-MM-DD HH:mm` when `anchorExplicit`, else `扫描时点 YYYY-MM-DD HH:mm`; `snapshotContextLabel(snapshot)` gives `扫描于 {scannedAt 本地时间} · {币安|OKX|Bitget} · {锚点|扫描时点 …}`. `scannedAt` always comes from the snapshot, never `Date.now()`; a restored result never reads as the relative word 「当前」. `CoinScanResults` takes an optional `snapshot` prop for this header line (rows still come from `result`); the line is prefixed with the snapshot's scope label (`加密` / `股票`) only for `shrink` — watch is cross-scope and heat is crypto-only, so those omit the scope prefix. App builds `HeatScanResults`' `label` from the snapshot. Venue/scope/time context uses the snapshot's own fields, not the live form controls.
+
+Not saved in a snapshot: leader/demoted marks (existing localStorage lists, applied at render), expanded rows / 「显示更多」, heat activity sorting/filters, the selected AI run (its own pointer), and `reviewMode`.
+
 ## 4. Validation & Error Matrix
 
 | Condition | Error |
@@ -282,12 +339,19 @@ scanWatch(params):                                   // 标线监控 (10/21)
 | A single instrument's candle fetch fails (timeout / network / exchange business error) | **no error** — the instrument is skipped and echoed in `failedInstruments`; the scan still answers 200 |
 | The IP is banned (gate reason `418`) during a scan | 502 — the whole scan aborts instead of skipping instruments (firing more requests prolongs the ban) |
 | The ticker snapshot itself fails | 502 — there is no pool to scan |
+| non-GET `/api/scan/snapshots` | 405 `{ error: 'Method not allowed' }`; store is not read |
+| `/api/scan/snapshots` store read fails | 500 `{ error: 'Failed to load scan snapshots' }`; no state change; UI degrades to an empty snapshot map + warning and manual scan still works |
+| A persisted row has bad JSON / old version / fails the guard / payload method differs from its primary key | skipped by the store; other methods still return; read never deletes the row and never answers 500 |
+| A successful shrink/watch/heat scan cannot save its snapshot (SQLite error or guard rejects it) | 200 with the computed result + transient `snapshotWarning`; previous snapshot row untouched |
+| `method=box` | 200 as before; never saved as a snapshot |
+| `scan_snapshots` has no row for a method / all rows invalid | 200 with fewer (or no) methods; UI shows the empty state/default form; manual scan available |
 
 ## 5. Good/Base/Bad Cases
 
 - **Good (scan)**: a coin whose 23-day 1D window is tight and drift-free relative to the pool AND whose whole-series position clears the floor becomes a row; if the user drew a line on it, the row additionally reports the 距线 with a three-tier state scaled by that coin's own volatility. **Good (watch)**: a coin the user marked weeks ago that has since started trending — it FAILS the coarse screen but still heads the watch list, with its 距线 readings updated.
 - **Base**: a coin with no drawn line shows `—` in the scan's 距线 column and still occupies a row (行入选 is the screen, not the line); a marked coin whose line timeframes all lack candles (a closed market overnight, say) reports `null` alerts — never a faked "far". A tiny pool degenerates the percentile cuts to "nobody passes" (property of the percentile form, not a bug).
 - **Bad**: a 1D-trending coin never becomes a scan row even when its 5m is quiet (the screen judges the DAILY window); a coin hugging its series' absolute bottom is dropped by the position floor even though its 23-day box is the tightest in the pool; a marked coin whose candle fetch failed loses its watch ROW instead of reporting a half-measured distance; and an unresolvable marked coin (wrong source) appears in `missingInstruments`, not as a silent omission.
+- **Good (snapshot restore)**: a successful shrink scan with an explicit anchor is saved; after a reload, entering 选品 reads it via `GET /api/scan/snapshots` (no `/api/scan`), restores scope/source/`topN`/`minQuoteVolume24h`/`anchorInput`, and renders `扫描于 … · 来源 · 锚点 …`. **Base**: a realtime scan (`anchorExplicit=false`) restores with an empty anchor input and 「扫描时点」; a failed rescan keeps the old snapshot and result; a corrupt row for one method empties only that method. **Bad**: auto-scanning during hydration, restoring `anchorInput` from a realtime numeric anchor, saving `box`, persisting `snapshotWarning`, inferring `anchorExplicit` from `anchor === now`, or showing a restored result with 「当前」 / the live form's source.
 
 ## 6. Tests Required
 
@@ -298,9 +362,15 @@ scanWatch(params):                                   // 标线监控 (10/21)
 - `tests/market-session.test.ts` — session math: the 04:00–20:00 US window incl. the DST switch, weekends, NYSE holidays/early closes, HK/KR/CN windows, ungated classes, the current-year coverage assertion, and `isCandleInSession` (edge candles that only partly overlap, the UTC-aligned daily candles that would all be dropped by an open-time test, and ungated classes that never lose a candle).
 - `tests/scan-pool.test.ts` — `isScannable`: crypto/commodity/US/KR in; HK/CN/pre-IPO out; unclassified in.
 - `tests/scan-scope.test.ts` — `ScanScope` narrowing, `scanScopeOf` (US/KR → equity, everything else incl. unclassified → crypto), `MarketDataSource` guards (`isMarketDataSource` accepts the three literals, rejects others), the `defaultScanParams` matrix (binance 10M/10M, bitget 100k/3M, okx 1M/1M — **all floors positive, no `topN` default**), and the coarse constants (`T` 23, `qR` ≈ 0.7371 > `qN` ≈ 0.4849, both inside (0,1), plus `COARSE_POS_RANGE_FLOOR` 0.03 asserted to be a fixed near-zero rail rather than a percentile).
-- `tests/coin-scan-panel.test.tsx` — the sub-module switch: current scope marked, 热度 offered only in the crypto scope, parameters reset to the scope's defaults on switch, 热度 selection dropped when switching to equities, no `onScopeChange` when re-clicking the active scope. Plus the 行情源 selector: `/api/scan/config` stubbed to a non-default source seeds the selector and re-derives the inputs; switching 行情源 re-derives the floor from `defaultScanParams`; a scan sends `source`. Plus the 10/13 cap semantics: `扫描数量` starts EMPTY and the scan request carries no `topN`; a filled value is sent as `topN`; a `0` is a parameter error and issues no request. Plus the 10/21 method list: options are `shrink` / `watch` / `heat` (crypto) and `shrink` / `watch` (equity), labeled 「主升浪候选」/「标线监控」/「热度」; selecting 标线监控 hides the number inputs and sends `method=watch` with NO `topN` / `minQuoteVolume24h`, reporting a `{ method: 'watch' }` result.
-- `tests/coin-scan-results.test.tsx` — the results surface: the skipped-instrument hint stays inside the detail header, the grid keeps exactly two top-level children, the server order is rendered as-is, and manual demotion sinks/greys rows without re-ranking. The 日线表现 column renders `${windowDays} 日振幅 / ${windowDays} 日变动 / 历史价格位置` with this scan's cuts preserved, and the labels follow a changed `windowDays` rather than hardcoding 23. The 「指标怎么算？」 `<details>` starts closed, opens on click, explains the current fetched-series boundary (never “全部历史”), dynamic cuts, typical volatility, direction signs and the 0.5× / 1× thresholds. 离我画的线 uses the three visible labels 很近 / 较近 / 还远 and the expanded row exposes K 线周期 / 现价距画线 / 近期典型波动 / 相当于几倍波动 / 状态. The shrink summary reads 扫描 → 符合横盘条件 → 靠近画线. Plus the two report channels staying separate (10/13): a response carrying both lists renders TWO hints in order (closed markets first, then fetch failures), and a clean response renders only the closed-market one. Plus the watch view: a `LevelWatchResponse` renders a 「标线监控」 header with 监控/靠近画线 counts, no coarse measures, no candidates or metric-help line, a working distance column, and its own missing-instruments hint.
+- `tests/coin-scan-panel.test.tsx` — the controlled form only (12/28): current scope/source marked and all choices offered; 热度 offered only in crypto; controlled shrink values + anchor rendered; shrink-only inputs hidden for watch/heat while the anchor input stays; every edit reported through its callback (scope / source / method / `topN` / `minQuoteVolume24h` / anchor) without re-reporting the already-selected value; `onScan` called once and the button disabled as 「扫描中…」 while scanning; controlled error/warning lines rendered and the panel never calls `fetch`; the plain-language guidance stays. Stateful scan behavior that used to live here — config bootstrap, scope defaults/reset, request construction, method switch — now belongs to `useScanWorkspace` and is covered by `tests/use-scan-workspace.test.tsx`.
+- `tests/coin-scan-results.test.tsx` — the results surface: the skipped-instrument hint stays inside the detail header, the grid keeps exactly two top-level children, the server order is rendered as-is, and manual demotion sinks/greys rows without re-ranking. The 日线表现 column renders `${windowDays} 日振幅 / ${windowDays} 日变动 / 历史价格位置` with this scan's cuts preserved, and the labels follow a changed `windowDays` rather than hardcoding 23. The 「指标怎么算？」 `<details>` starts closed, opens on click, explains the current fetched-series boundary (never “全部历史”), dynamic cuts, typical volatility, direction signs and the 0.5× / 1× thresholds. 离我画的线 uses the three visible labels 很近 / 较近 / 还远 and the expanded row exposes K 线周期 / 现价距画线 / 近期典型波动 / 相当于几倍波动 / 状态. The shrink summary reads 扫描 → 符合横盘条件 → 靠近画线. Plus the two report channels staying separate (10/13): a response carrying both lists renders TWO hints in order (closed markets first, then fetch failures), and a clean response renders only the closed-market one. Plus the watch view: a `LevelWatchResponse` renders a 「标线监控」 header with 监控/靠近画线 counts, no coarse measures, no candidates or metric-help line, a working distance column, and its own missing-instruments hint. Plus 12/28 snapshot context: the line lives inside the existing header and reads scope / source / `scannedAt` / 锚点 or 扫描时点 from the supplied snapshot (never 「当前」), the scope prefix appears only for shrink, and standalone callers without a snapshot render no context line.
 - `tests/binance-candles.test.ts` — cache freshness: a stale "now" cache is refreshed; a fresh "now" cache is reused; a historical anchor always reuses the cache.
+- `tests/scan-snapshot.test.ts` — the domain guard: accepts valid snapshots for all three methods; rejects wrong version / scope / source / anchor / `anchorExplicit`; rejects method–data mismatches and mismatched response context; `readScanSnapshots` keeps valid entries, skips bad ones and flags a malformed envelope/entry.
+- `tests/scan-snapshot-store.test.ts` — the SQLite store: WAL + creates only its own table; round-trips all three methods after reopening; overwrites only the same method (one row each); skips corrupt JSON / wrong column or payload version / guard failure / method mismatch without deleting, keeping the other methods; refuses invalid saves and keeps the existing row; propagates write failures and tolerates repeated `close()`.
+- `tests/scan-snapshot-view.test.ts` — pure view helpers: local `datetime-local` formatting/fallback; 「锚点」 vs 「扫描时点」 (never 「当前」); context from `scannedAt` + source; `formFromSnapshot` (shrink cap/volume, empty cap, realtime empty anchor, watch/heat defaults, equity-heat normalization); initial-method selection precedence and savedAt ordering; hydration; `buildScanSnapshot` (guard-valid response, explicit anchor, response echo precedence, warning stripping, minimal-response fallback); `collectScanWarnings`.
+- `tests/use-scan-workspace.test.tsx` — hook behavior: hydration restores form/result/source/scope without `/api/scan`; realtime snapshot leaves `anchorInput` empty; stored-method precedence; config fallback; failed/malformed snapshot reads degrade with a warning and still scan; inactive stays idle; leaving/re-entering keeps state; StrictMode replay; unavailable localStorage; method/scope/source transitions keep the snapshot map; manual scan query/validation/warnings; failed scan keeps the old result; stale-response and per-method token guards; late response after unmount.
+- `tests/scan-routes.test.ts` — route contract: registration order `config → snapshots → scan → market-heat`; GET snapshots body + 405 for non-GET; read failure 500; shrink/watch/heat snapshots built from server-resolved values; `anchorExplicit` from request (explicit anchor equal to now is still explicit; bogus anchor = absent); heat `scannedAt` + save + bare `/api/market-heat`; box never saved; failures/400 never save; save-failure `snapshotWarning` for all three methods; real SQLite round trip, per-method replacement, old-row retention and read 500 after close.
+- `tests/app-scan-persistence.test.tsx` — App integration: entering 选品 restores the last snapshot/form/context without `/api/scan`; switching per-method snapshots and a failed manual rescan keep the old result; a stored AI run pointer restores that run via GET only (no create, no scan).
 
 ## 7. Wrong vs Correct
 
@@ -335,6 +405,34 @@ const alert = levelAlert(completed, scaledLines, at, scaleStartIndex(completed, 
 // falling) is excluded, everything else is left to the user's drawn lines.
 const { passes } = coarseScreen(measures, DEFAULT_COARSE_PARAMS);  // posRangeFloor: 0.03
 // → 全池 ≈97.6% 通过, R1 206→201, 剔 CYS/TUT/BEAT/DEXE, 不伤任何正样本.
+```
+
+#### Wrong
+
+```ts
+// Hydration that makes the user wait for a new scan, and a result context read
+// from the live controls / clock.
+useEffect(() => { if (active) void scan(); }, [active]);
+<p>扫描于 {new Date().toLocaleString()} · {source} · 当前</p>
+```
+
+```ts
+// Inferring whether the request had an anchor from the resolved timestamp.
+const anchorExplicit = anchor === now();
+```
+
+#### Correct
+
+```ts
+// Hydration only reads; the displayed snapshot owns its context.
+const snapshots = await fetch('/api/scan/snapshots').then((r) => r.json());
+<p>{snapshotContextLabel(displayed)}</p>  // 扫描于 <scannedAt> · <source> · <锚点|扫描时点>
+```
+
+```ts
+// The route knows the request: a valid explicit anchor is explicit even if it equals now.
+const anchor = parseOptionalNumber(url.searchParams.get('anchor')); // > 0 validated
+const anchorExplicit = anchor !== undefined;
 ```
 
 ## Design Decisions
@@ -533,6 +631,21 @@ Decisions:
 Trigger: the freehand brush (`kind: 'brush'`, one ordered raw pointer track) became a creatable drawing kind. Decision (user, 11/24): the brush is chart annotation ONLY.
 
 Contract: `linesFromDrawings` still accepts exactly `horizontal` / `ray`, so a brush never becomes a `LevelLine`; `loadLinesByTimeframe` therefore never builds it an instrument bucket, and a scan-board brush produces no 距线, no `drawnLineCount` / `drawnTimeframes`, no 标线监控 row, and NO line-timeframe candle request (an instrument with only a brush stays out of the watch list exactly like an unmarked one). Pinned by `tests/level-alert.test.ts` (brush → `[]`) and `tests/coin-scan-service.test.ts` (scan + watch both see nothing). Do NOT "help" the scan by inventing a representative price from a stroke — a freehand track has no single defensible level, and a fabricated number would be the algorithm-made reading the 10/26 split exists to prevent.
+
+### 选品结果刷新后保留：每方法一份服务端快照 (12/28)
+
+Trigger: refreshing the page (or reopening the tab) lost the whole 选品 result; re-running the scan means paying for the whole-pool fetch again, while leader/demoted marks alone survived in localStorage.
+
+Decisions:
+
+1. **A snapshot is the successful scan result, not a re-computation.** After `scanShrink` / `scanWatch` / `computeHeat` succeeds, the route builds and saves a `ScanSnapshot` (version 1) into `scan_snapshots` before answering; `box` has no snapshot. Each method has one row (upsert by `method`), so "the latest successful scan" is the only persisted history — no history list, comparison or auto-refresh. The page reads `GET /api/scan/snapshots` on entering 选品 and restores form + result; hydration never calls `/api/scan`. Only a user click produces a new request and overwrites that method's snapshot.
+2. **Server SQLite, not localStorage.** The result is a large self-describing JSON payload; browser storage has quota, sync-write and clear-cache problems, and durable state in this codebase belongs to SQLite. Keeping the authoritative copy server-side lets a fresh browser / cleared cache restore and survives a server restart. The cost is a new table + store/route tests.
+3. **Context travels with the snapshot.** `scope`, `source`, resolved `anchor`, `anchorExplicit`, `scannedAt`, `savedAt` and the full response `data` are stored together. `anchorExplicit` is recorded from the request (a valid explicit anchor, even numerically equal to `now`, is explicit); the UI never infers it from the timestamp. Restoring a realtime scan (`false`) leaves the anchor input empty so the next scan means now and labels the result 「扫描时点」; an explicit anchor restores the local input and is labelled 「锚点」. The result header always uses the snapshot's own `scannedAt` / source / anchor — never `Date.now()` and never the live form; the old 「当前」 wording is deliberately gone so an old result cannot read as freshly scanned.
+4. **Failures never destroy what is on screen.** A failed/rejected scan never writes a snapshot and never clears the UI's current result. A successful scan whose persistence fails still returns 200 + result with only the transient `snapshotWarning`; the old row survives. Bad/old rows are skipped on read (never deleted) so one corrupt method cannot take down the others; a whole-store read failure degrades to an empty map + warning and manual scan still works.
+5. **Version guard.** `SCAN_SNAPSHOT_VERSION = 1` plus `isScanSnapshot` envelope/data checks reject version, method or context mismatches and cover the payload shape the UI branches on; deep market values remain server-computed. A future incompatible payload bumps the version and old rows are ignored without migration.
+6. **Only the successful form/result is restored; un-scanned edits are not persisted.** Changing method/scope/source or editing inputs does not auto-scan or rewrite server snapshots. `changeScope` clears the displayed result (the snapshot is kept, so a refresh restores the last successful scan); `changeSource` keeps the displayed result with its own source context. Leader/demoted marks, expanded rows / 「显示更多」, heat sorting/filters, the selected AI run and `reviewMode` stay out of the snapshot.
+7. **AI analysis persists only a browser pointer.** Runs/items/views/PNGs/events are already server-persisted; `localStorage['visual-analysis-run-id']` remembers which run to re-open. Reload polls that run and never creates a new one; while the restored pointer is being verified, App treats it as active so the AI entry cannot fire a duplicate create. A 404 stops polling, clears the pointer/`runId`, sets active false and unlocks the entry; transient errors keep retrying (see `visual-analysis.md`).
+8. **Accepted costs.** A restored snapshot may be stale — `scannedAt` is the single time truth and a manual rescan is the only update. All three methods come in one GET (no per-method lazy endpoint). Reverting the feature leaves the unused `scan_snapshots` table with no effect; a version bump ignores old rows instead of migrating.
 
 ## Convergence criterion research (10/19) — position, not "quieter than before"
 Trigger: CFX came out #1 in the live scan while the user read it as "fake breakout, fell back, never held" (no re-test). Recomputing confirmed it: after the 10/09–10/10 spike (+55%) the price bled back down and BOTH detectors still passed it — `detectConvergence` (score 0.716) and `detectBoxBrace` (box height only 0.36 of a "preceding move" that is exactly the two spike bars).

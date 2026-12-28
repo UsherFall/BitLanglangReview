@@ -69,6 +69,25 @@ create table if not exists bitget_positions (
 
 `src/server/candlestick-store.ts` is the local Candlestick Cache. It is not the authoritative market archive; OKX remains the Market Data Source. Cache keys must include Instrument, Review Timeframe, and timestamp.
 
+## Scan Snapshots
+
+`src/server/scan-snapshot-store.ts` (12/28) persists the latest successful Instrument Scan result per method in its own `scan_snapshots` table on `data/review.sqlite` (own handle, WAL). It creates/reads/writes only this table; review, drawing, replay, candle-cache, Bitget and visual-analysis tables are untouched.
+
+```sql
+create table if not exists scan_snapshots (
+  method text primary key check (method in ('shrink', 'watch', 'heat')),
+  version integer not null,
+  saved_at text not null,
+  snapshot_json text not null
+);
+```
+
+- `save(snapshot)` runs `isScanSnapshot` first and throws on an invalid snapshot before writing, so an invalid candidate cannot overwrite the previous row. Valid snapshots upsert on `method` (`ON CONFLICT(method) DO UPDATE`), which gives exactly one latest row per method. The full `ScanSnapshot` JSON is stored in `snapshot_json`; `version` and `saved_at` are mirrored as columns.
+- `list()` reads rows independently: it skips a row whose column `version` is not current, whose JSON fails to parse, that fails `isScanSnapshot`, or whose embedded `method` differs from the primary-key `method`; the other methods still return. Reads never delete bad rows — the next successful scan for that method overwrites them. A database open/query error propagates (the route turns it into a readable 500).
+- `close()` is idempotent. The constructor creates the parent directory unless `filename === ':memory:'`. `app-plugin.ts` injects the store into `registerScanRoutes` as `scanSnapshots` and closes it on shutdown.
+- `SCAN_SNAPSHOT_VERSION` (`src/domain/scan-snapshot.ts`) is the payload version boundary: a future incompatible payload bumps it and old rows are ignored on read; the table also stores the version per row. Rows stay opaque JSON to the store — the same domain guard validates writes and reads, and the UI uses it for hydration.
+- The store keeps no in-process cache, so snapshots survive a server restart. `tests/scan-snapshot-store.test.ts` covers WAL/own-table isolation, round-trip after reopening, per-method overwrite, bad-JSON / wrong-version / method-mismatch skipping without deleting, invalid-save refusal and DB failure propagation. `tests/scan-routes.test.ts` covers the SQLite-backed route round trip.
+
 ## Visual Analysis Store
 
 `src/server/visual-analysis-store.ts` shares `data/review.sqlite` and WAL but owns only `visual_analysis_runs`, `visual_analysis_items`, `visual_analysis_views` and `visual_analysis_events`; it does not alter review, drawing, replay, cache or Bitget tables. A partial unique index permits at most one `queued|running` run. Creating the run, its frozen items and initial `run_created` event is one transaction, so an audit-insert failure cannot leave an orphaned active row. Graceful cancellation/timeout/failure releases the slot; a hard process crash may still require cancelling the persisted active run by its known ID.

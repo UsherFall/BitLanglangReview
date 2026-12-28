@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { scanTimeframes, type LevelWatchResponse, type ScanResponse, type ScanRow } from '../src/domain/coin-scan';
 import type { LevelAlert } from '../src/domain/level-alert';
 import { CoinScanResults, type CoinScanResultsProps } from '../src/ui/CoinScanPanel';
+import { makeShrinkSnapshot, makeWatchSnapshot } from './scan-snapshot-fixtures';
 
 function alert(distancePct: number, state: LevelAlert['state'] = 'alert'): LevelAlert {
   return {
@@ -388,5 +389,42 @@ describe('CoinScanResults · 标线监控视图（10/21）', () => {
     const hints = Array.from(container.querySelectorAll('.coin-scan-skip-hint'));
     expect(hints).toHaveLength(1);
     expect(hints[0]?.textContent).toContain('ZZZUSDT');
+  });
+});
+
+describe('CoinScanResults snapshot context', () => {
+  it('shows the saved context from the snapshot inside the existing header', () => {
+    const saved = makeShrinkSnapshot({ source: 'okx', scope: 'equity', anchorExplicit: true });
+    const { container } = renderResults({ result: saved.data, snapshot: saved });
+
+    const context = container.querySelector('.detail-header .coin-scan-snapshot-context');
+    expect(context).not.toBeNull();
+    const text = context?.textContent ?? '';
+    expect(text).toContain('股票');
+    expect(text).toContain('扫描于');
+    expect(text).toContain('OKX');
+    expect(text).toContain('锚点');
+    expect(text).not.toContain('当前');
+    // The context line lives inside the existing header, not as a third grid row.
+    expect(container.children).toHaveLength(2);
+    expect(container.children[0]?.className).toContain('detail-header');
+    expect(container.children[1]?.className).toContain('coin-scan-table-wrap');
+  });
+
+  it('does not show a scope label for the cross-scope watch result', () => {
+    const saved = makeWatchSnapshot({ source: 'bitget', scope: 'equity', anchorExplicit: false });
+    const { container } = renderResults({ result: saved.data, snapshot: saved });
+
+    const text = container.querySelector('.coin-scan-snapshot-context')?.textContent ?? '';
+    expect(text).toContain('扫描于');
+    expect(text).toContain('Bitget');
+    expect(text).toContain('扫描时点');
+    expect(text).not.toContain('股票');
+    expect(text).not.toContain('加密');
+  });
+
+  it('omits the context line for standalone callers without a snapshot', () => {
+    const { container } = renderResults();
+    expect(container.querySelector('.coin-scan-snapshot-context')).toBeNull();
   });
 });

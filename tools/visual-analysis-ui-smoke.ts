@@ -37,6 +37,7 @@ const anchor = 1781525100000;
 const heat: HeatScanPayload = {
   source: 'binance',
   anchor,
+  scannedAt: new Date(anchor + 1000).toISOString(),
   tier: 'hot',
   stats: { poolSize: 6, coveredCount: 6, medianChangePct: 2, upCount: 5, downCount: 1, volatileCount: 1 },
   topGainers: [],
@@ -267,6 +268,7 @@ async function main() {
       }
       if (url.pathname === '/api/free-replay/sessions') return route.fulfill({ json: [] });
       if (url.pathname === '/api/scan/config') return route.fulfill({ json: { source: 'binance' } });
+      if (url.pathname === '/api/scan/snapshots') return route.fulfill({ json: { snapshots: {} } });
       if (url.pathname === '/api/scan') return route.fulfill({ json: heat });
       if (url.pathname === '/api/visual-analysis/runs' && request.method() === 'POST') {
         createRequest = request.postDataJSON() as Record<string, unknown>;

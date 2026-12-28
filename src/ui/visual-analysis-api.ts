@@ -11,10 +11,18 @@ export type CancelVisualAnalysisRunResponse = VisualAnalysisSnapshot & { ok: tru
 
 type ErrorPayload = { error?: string };
 
+/** An HTTP-level failure; callers can distinguish a missing run (404) from a retryable error. */
+export class VisualAnalysisApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'VisualAnalysisApiError';
+  }
+}
+
 async function responseJson<T>(response: Response, fallback: string): Promise<T> {
   const body = await response.json().catch(() => null) as (T & ErrorPayload) | null;
-  if (!response.ok) throw new Error(body?.error || `${fallback}（HTTP ${response.status}）`);
-  if (!body) throw new Error(`${fallback}：服务端返回为空`);
+  if (!response.ok) throw new VisualAnalysisApiError(body?.error || `${fallback}（HTTP ${response.status}）`, response.status);
+  if (!body) throw new VisualAnalysisApiError(`${fallback}：服务端返回为空`, response.status);
   return body;
 }
 
