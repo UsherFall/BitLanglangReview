@@ -1,7 +1,16 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, PriceScaleMode, type IChartApi, type ISeriesApi, type LogicalRange, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleDollarSign, Eraser, Eye, EyeOff, Magnet, MapPin, Minus, MoveUpRight, RefreshCcw, Scale, Scissors, Search, Star } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { Candlestick, CandleSourceId } from '../domain/candlestick';
+import type { Candlestick, ChartCandleSource } from '../domain/candlestick';
+import {
+  ALL_REVIEW_SOURCES,
+  candleSourceForReviewSource,
+  candleVenueLabel,
+  DEFAULT_TRADE_REVIEW_SOURCE,
+  LANGLANG_XLSX_SOURCE,
+  reviewSourceKeyOf,
+  reviewSourceLabel,
+} from '../domain/review-source';
 import type { ScanResponse } from '../domain/coin-scan';
 import { DEFAULT_MARKET_DATA_SOURCE, type MarketDataSource, type ScanScope } from '../domain/scan-scope';
 import type { CreateVisualAnalysisRunInput } from '../domain/visual-analysis';
@@ -28,6 +37,7 @@ import { VisualAnalysisPanel } from './VisualAnalysisPanel';
 import { createVisualAnalysisRun, isVisualAnalysisRunActive } from './visual-analysis-api';
 import { BoxScanResults } from './BoxScanResults';
 import { BitgetControlBar } from './BitgetControlBar';
+import { BcoinControlBar } from './BcoinControlBar';
 import { FreeReplayPanel } from './FreeReplayPanel';
 import { LeaderCoinPanel } from './LeaderCoinPanel';
 import { MarketHeatPanel } from './MarketHeatPanel';
@@ -98,43 +108,42 @@ const sortLabels: Record<SortField, string> = {
 };
 
 type DrawingDragTarget = 'body' | 'start' | 'end';
-type ReviewMode = 'trade' | 'bitget' | 'freeReplay' | 'scan';
+type ReviewMode = 'trade' | 'freeReplay' | 'scan';
 
 /**
- * Per-review-mode data-source binding: which queue endpoint and which exchange's
- * candlesticks a mode reviews against. The two review modes share the queue
- * workspace; registering a new mode/source here is the only wiring needed
- * (trades + candles), the chart components stay source-agnostic.
+ * 交易复盘 (Trade Review) is the single trade-review workspace: one merged
+ * queue of 浪浪's xlsx 交割单 + 个人 Bitget 已平仓仓位 + 币coin 订阅高手
+ * (Bit害害) 的操作, separated by the 来源 dropdown and defaulting to 个人.
+ *
+ * K-line venue is NOT chosen by mode anymore: the backend attaches a
+ * `candleSource` to every trade from its 来源 (OKX for 浪浪, Bitget for 个人
+ * Bitget / Bitget-named 高手, Binance-only for Binance-named 高手). The chart
+ * and the panels beside it read the active trade's `candleSource`.
  */
-type ReviewModeBinding = { endpoint: string; candleSource: CandleSourceId };
-const reviewModeBindings: Partial<Record<ReviewMode, ReviewModeBinding>> = {
-  trade: { endpoint: '/api/trades', candleSource: 'okx' },
-  // 10/21: the Bitget positions are charted against BITGET's candles. The
-  // position's entry price comes from Bitget, so the candles must too — a
-  // Binance chart of a Bitget position puts the entry price on a different
-  // price scale (PEPE: Bitget 0.000005 vs Binance's 1000PEPE 0.0045).
-  bitget: { endpoint: '/api/bitget/trades', candleSource: 'bitget' },
-};
+const TRADE_REVIEW_ENDPOINT = '/api/trades';
 
-/** Both review modes share the same queue/detail workspace, only the data source differs. */
+/** The trade-review mode is the single merged workspace (交易复盘). */
 function isTradeReviewMode(mode: ReviewMode): boolean {
-  return Boolean(reviewModeBindings[mode]);
+  return mode === 'trade';
 }
 
 function reviewModeNavLabel(mode: ReviewMode): string {
-  return mode === 'trade' ? '交' : mode === 'bitget' ? '个' : '回';
+  return mode === 'trade' ? '交' : '回';
 }
 
 function reviewModeTitle(mode: ReviewMode): string {
-  return mode === 'trade' ? '交割单复盘' : mode === 'bitget' ? '个人交割单复盘' : mode === 'scan' ? '选品' : '回溯复盘';
+  return mode === 'trade' ? '交易复盘' : mode === 'scan' ? '选品' : '回溯复盘';
 }
 
-function tradeReviewEndpoint(mode: ReviewMode): string {
-  return reviewModeBindings[mode]?.endpoint ?? '/api/trades';
-}
-
-function reviewCandleSource(mode: ReviewMode): CandleSourceId {
-  return reviewModeBindings[mode]?.candleSource ?? 'okx';
+/**
+ * 交易复盘每一行的来源前缀：
+ * - 看「全部来源」混排时，每行都要标出来源（我才分得清谁是谁）；
+ * - 单选某个来源时，只有币coin高手行需要标高手账户（两个 Bit害害 账户同名）；
+ * - 默认「个人 · Bitget」视图下不加前缀，保持干净。
+ */
+function tradeRowSourcePrefix(trade: ReviewedTrade, mixedSources: boolean): string {
+  const key = reviewSourceKeyOf(trade);
+  return mixedSources || key.startsWith('bcoin:') ? `${reviewSourceLabel(key)} · ` : '';
 }
 
 const SIDEBAR_CONFIG_KEY = 'sidebar-config';
@@ -352,10 +361,26 @@ export function App() {
     setDemotedCoins((current) => current.includes(instrument) ? current.filter((item) => item !== instrument) : [...current, instrument]);
   }
 
-  // Tag list and per-tag counts are module-scoped (xlsx universe vs `bg-`),
-  // so every save/tag route names the module it is acting on.
-  const reviewModule: ReviewModule = reviewMode === 'bitget' ? 'bitget' : 'trade';
+  // Tag list and per-tag counts are module-scoped to the merged 交易复盘
+  // module (xlsx + bg- + bc-), so every save/tag route names `trade`.
+  const reviewModule: ReviewModule = 'trade';
   const selectedTrade = data.trades.find((trade) => trade.id === selectedId) ?? data.trades[0] ?? null;
+  // 来源选择在侧栏最上面（不在筛选格子里）：选哪个来源，下方才出现对应的数据源栏。
+  // 个人 → 个人 Bitget 仓位（密钥/同步）；币coin 高手 → 币coin 登录/同步；
+  // 浪浪 xlsx → 只读工作簿提示；全部来源 → 两条数据源栏都显示。
+  const activeSourceKey = filters.source ?? DEFAULT_TRADE_REVIEW_SOURCE;
+  const mixedSources = activeSourceKey === ALL_REVIEW_SOURCES;
+  const showBitgetBar = activeSourceKey === ALL_REVIEW_SOURCES || activeSourceKey === DEFAULT_TRADE_REVIEW_SOURCE;
+  const showBcoinBar = activeSourceKey === ALL_REVIEW_SOURCES || activeSourceKey.startsWith('bcoin:');
+  const showReadonlySourceHint = activeSourceKey === LANGLANG_XLSX_SOURCE;
+  // 后端在 /api/trades 里按 Trade 的来源给每笔标好 candleSource（见
+  // review-source.ts：浪浪→OKX、个人 Bitget→Bitget、Bit害害账户→Bitget/
+  // Binance-only）。图表和旁边的「其他币/龙头」面板都跟当前选中那笔的
+  // candleSource 走，所以切来源/切行时行情源自动跟着换，前端不按符号猜交易所。
+  // 旧载荷没有该字段时用同一领域规则兜底。
+  const activeCandleSource: ChartCandleSource = selectedTrade
+    ? selectedTrade.candleSource ?? candleSourceForReviewSource(reviewSourceKeyOf(selectedTrade))
+    : 'okx';
   const progress = reviewProgress(data.trades, selectedTrade?.id ?? '');
   const nextUnreviewedTrade = firstUnreviewedTrade(data.trades);
   const sidebarGridWidth = sidebarConfig.collapsed ? `${COLLAPSED_SIDEBAR_WIDTH}px` : `${sidebarConfig.width}px`;
@@ -398,7 +423,10 @@ export function App() {
     for (const [key, value] of Object.entries(filters)) {
       if (value) params.set(key, value);
     }
-    fetch(`${tradeReviewEndpoint(reviewMode)}?${params}`)
+    // 来源筛选：filters.source 缺省时 URL 不带 source，后端按产品默认返回
+    // 「个人 · Bitget」；选「全部来源」时 filters.source === 'all'，显式传
+    // source=all。切到其他来源就传对应 key（xlsx:langlang / bcoin:…）。
+    fetch(`${TRADE_REVIEW_ENDPOINT}?${params}`)
       .then((response) => response.json())
       .then((next: TradeResponse) => {
         setData(next);
@@ -702,10 +730,12 @@ export function App() {
 
   // The other-coin panel is rendered inside each mode's own workspace, so a
   // stale `true` would reopen it as a stray panel in the next mode. The order
-  // focus belongs to the replay session too.
+  // focus belongs to the replay session too. Leaving 交易复盘 also drops its
+  // 来源 filter so the next entry starts from the product default (个人 · Bitget).
   useEffect(() => {
     setOtherCoinOpen(false);
     setOrderFocus(null);
+    setFilters((current) => (current.source ? { ...current, source: undefined } : current));
   }, [reviewMode]);
 
   const freeReplayCurrentCandle = freeReplay ? currentCursorCandle(freeReplayCandles, freeReplay.cursorTime) : null;
@@ -749,14 +779,30 @@ export function App() {
           </button>
         </div>
         <div className="mode-switch">
-          <button className={reviewMode === 'trade' ? 'selected' : ''} onClick={() => setReviewMode('trade')}>交割单复盘</button>
-          <button className={reviewMode === 'bitget' ? 'selected' : ''} onClick={() => setReviewMode('bitget')}>个人交割单复盘</button>
+          <button className={reviewMode === 'trade' ? 'selected' : ''} onClick={() => setReviewMode('trade')}>交易复盘</button>
           <button className={reviewMode === 'freeReplay' ? 'selected' : ''} onClick={() => setReviewMode('freeReplay')}>回溯复盘</button>
           <button className={reviewMode === 'scan' ? 'selected' : ''} onClick={() => setReviewMode('scan')}>选品</button>
         </div>
         {isTradeReviewMode(reviewMode) ? (
           <>
-        {reviewMode === 'bitget' && <BitgetControlBar onDataChanged={requestTradeRefresh} />}
+        {/* 来源选择：侧栏最上面，独立于「筛选」。它决定下方出现哪条数据源栏
+            （Bitget 仓位同步 / 币coin 登录同步），也决定队列只复盘谁的单子。 */}
+        {(data.sources ?? []).length > 0 && (
+          <div className="source-select-bar">
+            <span className="source-select-label">来源</span>
+            <select aria-label="来源" value={activeSourceKey} onChange={(event) => setFilters({ ...filters, source: event.target.value })}>
+              {(data.sources ?? []).map((option) => (
+                <option key={option.key} value={option.key}>{option.label} ({option.count})</option>
+              ))}
+              <option value={ALL_REVIEW_SOURCES}>全部来源</option>
+            </select>
+          </div>
+        )}
+        {showBitgetBar && <BitgetControlBar onDataChanged={requestTradeRefresh} />}
+        {showBcoinBar && <BcoinControlBar onDataChanged={requestTradeRefresh} />}
+        {showReadonlySourceHint && (
+          <p className="source-readonly-hint">浪浪 · 交割单为只读工作簿，无需登录或同步。</p>
+        )}
         <div className={`toolbar ${sidebarConfig.filterCollapsed ? 'filter-collapsed' : ''}`}>
           <button type="button" className="toolbar-header" aria-expanded={!sidebarConfig.filterCollapsed} onClick={() => setFilterCollapsed(!sidebarConfig.filterCollapsed)}>
             <span>筛选</span>
@@ -846,7 +892,7 @@ export function App() {
                 <span className="time">{trade.entryTime.slice(0, 16).replace('T', ' ')}</span>
                 <strong>{trade.instrument}</strong>
                 <span className={trade.direction === '多' ? 'long' : 'short'}>{trade.direction}</span>
-                <span className="trade-meta">{positionMoneyLabel(trade)} · 平仓 {trade.exitTime.slice(5, 16).replace('T', ' ')}</span>
+                <span className="trade-meta">{tradeRowSourcePrefix(trade, mixedSources)}{positionMoneyLabel(trade)} · 平仓 {trade.exitTime.slice(5, 16).replace('T', ' ')}</span>
                 <span className={trade.profit >= 0 ? 'profit' : 'loss'}>{formatPercent(trade.returnRate)} / {trade.profit.toFixed(2)}</span>
                 <span className="tags">{trade.review?.tags.join(' · ') || '未标记'}</span>
               </button>
@@ -1043,7 +1089,8 @@ export function App() {
             <header className="detail-header">
               <div>
                 <h1>{selectedTrade.instrument}</h1>
-                <p>{selectedTrade.entryTime.slice(0, 16).replace('T', ' ')} 到 {selectedTrade.exitTime.slice(0, 16).replace('T', ' ')}</p>
+                {/* 来源 + K 线源写进抬头：一眼知道当前这笔是谁的单、画的是哪个所的 K 线 */}
+                <p>{reviewSourceLabel(reviewSourceKeyOf(selectedTrade))} · K线 {candleVenueLabel(activeCandleSource)} · {selectedTrade.entryTime.slice(0, 16).replace('T', ' ')} 到 {selectedTrade.exitTime.slice(0, 16).replace('T', ' ')}</p>
               </div>
               <div className="timeframes">
                 {reviewTimeframes.map((item) => <button key={item} className={item === timeframe ? 'selected' : ''} onClick={() => setTimeframe(item)}>{item}</button>)}
@@ -1052,11 +1099,11 @@ export function App() {
                 <button type="button" className={heatOpen ? 'selected' : ''} onClick={() => setHeatOpen((current) => !current)}>热度</button>
               </div>
             </header>
-            <TradeChart trade={selectedTrade} timeframe={timeframe} candleSource={reviewCandleSource(reviewMode)} tradesEndpoint={tradeReviewEndpoint(reviewMode)} />
+            <TradeChart trade={selectedTrade} timeframe={timeframe} candleSource={activeCandleSource} tradesEndpoint={TRADE_REVIEW_ENDPOINT} />
             {(otherCoinOpen || leaderCoinOpen || heatOpen) && (
               <div className="chart-float-stack">
-                {otherCoinOpen && <OtherCoinChart entryTime={selectedTrade.entryTime} timeframe={timeframe} candleSource={reviewCandleSource(reviewMode)} onClose={() => setOtherCoinOpen(false)} />}
-                {leaderCoinOpen && <LeaderCoinPanel coins={leaderCoins} onAdd={addLeaderCoin} onRemove={removeLeaderCoin} onClose={() => setLeaderCoinOpen(false)} candleSource={reviewCandleSource(reviewMode)} />}
+                {otherCoinOpen && <OtherCoinChart entryTime={selectedTrade.entryTime} timeframe={timeframe} candleSource={activeCandleSource} onClose={() => setOtherCoinOpen(false)} />}
+                {leaderCoinOpen && <LeaderCoinPanel coins={leaderCoins} onAdd={addLeaderCoin} onRemove={removeLeaderCoin} onClose={() => setLeaderCoinOpen(false)} candleSource={activeCandleSource === 'binance-only' ? 'binance' : activeCandleSource} />}
                 {heatOpen && <MarketHeatPanel instrument={selectedTrade.instrument} entryTime={selectedTrade.entryTime} onClose={() => setHeatOpen(false)} />}
               </div>
             )}
@@ -1079,7 +1126,7 @@ export function App() {
               />
             </div>
           </>
-        ) : <div className="empty-state">{reviewMode === 'bitget' ? (data.configured ? '暂无 Bitget 历史仓位，请在左侧选择时间范围并同步' : '尚未配置 Bitget API key，请在左侧完成配置后同步') : '没有匹配的交易'}</div>}
+        ) : <div className="empty-state">{reviewMode === 'trade' ? (data.configured === false ? '尚未配置 Bitget API key（左侧「个人 Bitget 仓位」）；可在「来源」切换浪浪交割单或 Bit害害订阅数据' : '没有匹配的交易') : '没有匹配的交易'}</div>}
       </section>
     </main>
   );
@@ -2038,7 +2085,7 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
   );
 }
 
-function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade: ReviewedTrade; timeframe: ReviewTimeframe; candleSource: CandleSourceId; tradesEndpoint: string }) {
+function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade: ReviewedTrade; timeframe: ReviewTimeframe; candleSource: ChartCandleSource; tradesEndpoint: string }) {
   const chartRef = useRef<HTMLDivElement>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const markerPrimitiveRef = useRef<TradeMarkerPrimitive | null>(null);
@@ -2114,10 +2161,14 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
   useEffect(() => {
     if (!showAllMarkers) return;
     let cancelled = false;
-    fetch(`${tradesEndpoint}?${new URLSearchParams({ instrument: trade.instrument })}`)
+    // 全部开平仓只拉「当前这笔所属来源」的同交易对单子：不同来源可能同名但不同所
+    // （浪浪与个人都是 BTC-USDT-SWAP，前者 OKX、后者 Bitget；高手还有原生名），
+    // 混着拉会把另一所的价格点标到当前图上。source 让后端只返回同一来源。
+    const params = new URLSearchParams({ instrument: trade.instrument, source: reviewSourceKeyOf(trade) });
+    fetch(`${tradesEndpoint}?${params}`)
       .then((response) => response.json())
       .then(({ trades: next }: { trades: ReviewedTrade[] }) => {
-        if (!cancelled) setAllTrades(next);
+        if (!cancelled) setAllTrades(next ?? []);
       })
       .catch(() => {
         if (!cancelled) setAllTrades([]);
@@ -2125,7 +2176,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     return () => {
       cancelled = true;
     };
-  }, [showAllMarkers, trade.instrument, tradesEndpoint]);
+  }, [showAllMarkers, trade.instrument, trade.id, trade.sourceNote, tradesEndpoint]);
 
   useEffect(() => {
     const container = chartRef.current;
@@ -2232,7 +2283,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
         setStatus(candles.length ? '' : '没有拿到 K 线');
       })
       .catch((error) => setStatus(error instanceof ServerCandleError ? error.message : 'K 线加载失败'));
-  }, [trade.id, timeframe]);
+  }, [trade.id, timeframe, candleSource]);
 
   function currentMarkerPoints(): MarkerPoint[] {
     if (showAllMarkersRef.current) {
@@ -2293,7 +2344,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(handler);
     return () => chart.timeScale().unsubscribeVisibleLogicalRangeChange(handler);
-  }, [trade.id, timeframe]);
+  }, [trade.id, timeframe, candleSource]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -2510,7 +2561,7 @@ function latestTradeTimeMs(trade: ReviewedTrade): number | null {
  */
 async function extendCandlesForLateActions(
   candles: Candlestick[],
-  input: { instrument: string; timeframe: ReviewTimeframe; entryTime: string; source: CandleSourceId; latestTimeMs: number | null },
+  input: { instrument: string; timeframe: ReviewTimeframe; entryTime: string; source: ChartCandleSource; latestTimeMs: number | null },
 ): Promise<Candlestick[]> {
   const lastLoaded = candles[candles.length - 1]?.timestamp;
   if (input.latestTimeMs === null || lastLoaded === undefined || input.latestTimeMs <= lastLoaded) return candles;

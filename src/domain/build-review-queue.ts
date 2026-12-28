@@ -1,4 +1,5 @@
 import type { TradeReview } from './review';
+import { ALL_REVIEW_SOURCES, reviewSourceKeyOf } from './review-source';
 import type { ReviewQueueOptions, ReviewedTrade, SortField } from './review-queue';
 import type { Trade } from './trade';
 
@@ -26,6 +27,10 @@ function matchesOptions(trade: ReviewedTrade, options: ReviewQueueOptions): bool
   if (options.starred === 'no' && trade.review?.starred) return false;
   if (options.noteState === 'withNote' && !trade.review?.note.trim()) return false;
   if (options.noteState === 'withoutNote' && trade.review?.note.trim()) return false;
+  // 来源 filter = exact review-source key, derived from the trade's id prefix
+  // (NOT from sourceNote: xlsx sourceNote is the 备注 column). Absent or `all`
+  // leaves the queue unfiltered.
+  if (options.source && options.source !== ALL_REVIEW_SOURCES && reviewSourceKeyOf(trade) !== options.source) return false;
   return true;
 }
 

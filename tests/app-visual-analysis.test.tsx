@@ -85,7 +85,7 @@ describe('App visual-analysis integration', () => {
     expect(request.heatRows[0].instrument).toBe('COIN7USDT');
     expect((screen.getByRole('button', { name: 'AI 行情分析' }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: '交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     expect(screen.queryByLabelText('AI 行情分析面板')).toBeNull();
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/visual-analysis/cancel')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: '选品' }));

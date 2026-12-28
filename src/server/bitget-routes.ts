@@ -1,21 +1,13 @@
 import type { ViteDevServer } from 'vite';
-import { buildReviewQueue } from '../domain/build-review-queue';
-import { ordersForRound } from '../domain/bitget-round-orders';
-import { scopeReviewsToTrades, type TradeReview } from '../domain/review';
-import type { TradeResponse } from '../domain/review-queue';
 import type { BitgetKeyConfig } from './bitget-keys';
-import { attachRoundOrders, historyPositionToTrade, toClosedRound } from './bitget-import';
 import type { BitgetPositionStore } from './bitget-position-store';
 import type { BitgetSyncResult } from './bitget-sync';
-import type { ReviewStore } from './review-store';
-import { readBody, send, tagPayload, toQueueOptions } from './route-support';
+import { readBody, send } from './route-support';
 
 const BITGET_HISTORY_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
 
 export type BitgetRoutesDependencies = {
-  reviewStore: ReviewStore;
   bitgetPositionStore: BitgetPositionStore;
-  scopedReviewsForModule: (module?: string) => TradeReview[];
   keys: {
     load: () => BitgetKeyConfig | null;
     save: (config: BitgetKeyConfig) => void;
@@ -30,8 +22,17 @@ function trimOrEmpty(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/**
+ * 个人 Bitget 账户的密钥配置与同步路由。
+ *
+ * 队列读取已并入交易复盘的 `GET /api/trades`（所有来源一个入口，见
+ * `review-routes.ts`）；这里只保留：
+ * - `/api/bitget/config` 保存/清除本机密钥（只读 key，永不回显）；
+ * - `/api/bitget/sync` 拉取历史仓位到 SQLite；同步完成后前端刷新 `/api/trades`。
+ */
 export function registerBitgetRoutes(server: ViteDevServer, deps: BitgetRoutesDependencies): void {
-  const { reviewStore, bitgetPositionStore, scopedReviewsForModule, keys, createSyncService } = deps;
+  const { bitgetPositionStore, keys, createSyncService } = deps;
+
   server.middlewares.use('/api/bitget/config', async (req, res) => {
     const url = new URL(req.url ?? '', 'http://local');
     if (req.method === 'GET') {
@@ -75,39 +76,6 @@ export function registerBitgetRoutes(server: ViteDevServer, deps: BitgetRoutesDe
       send(res, 200, result);
     } catch (error) {
       send(res, 502, { error: error instanceof Error ? error.message : 'Bitget sync failed' });
-    }
-  });
-
-  server.middlewares.use('/api/bitget/trades', async (req, res) => {
-    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
-    const url = new URL(req.url ?? '', 'http://local');
-    const options = toQueueOptions(url.searchParams);
-    const reviews = reviewStore.listReviews();
-    const configured = keys.load() !== null;
-    try {
-      const ordersBySymbol = bitgetPositionStore.listOrdersBySymbol();
-      const trades = configured
-        ? bitgetPositionStore
-            .listAll()
-            .map((cached, sequence) => ({ cached, trade: historyPositionToTrade(cached.row, sequence) }))
-            .map(({ cached, trade }) => {
-              if (!trade) return null;
-              const matched = ordersForRound(toClosedRound(cached.row), ordersBySymbol.get(cached.row.symbol) ?? []);
-              return matched ? attachRoundOrders(trade, matched) : trade;
-            })
-            .filter((trade): trade is NonNullable<ReturnType<typeof historyPositionToTrade>> => trade !== null)
-        : [];
-      const queue = buildReviewQueue(trades, reviews, options);
-      const scopedReviews = scopeReviewsToTrades(reviews, trades.map((trade) => trade.id));
-      const response: TradeResponse = {
-        trades: queue,
-        instruments: [...new Set(trades.map((trade) => trade.instrument))].sort(),
-        configured,
-        ...tagPayload(reviewStore, scopedReviews),
-      };
-      send(res, 200, response);
-    } catch (error) {
-      send(res, 502, { error: error instanceof Error ? error.message : 'Failed to load Bitget trades' });
     }
   });
 }

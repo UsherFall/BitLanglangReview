@@ -3,6 +3,10 @@ import path from 'node:path';
 import type { Plugin } from 'vite';
 import { scopeReviewsToPaperRounds } from '../domain/paper-round';
 import { scopeReviewsToTrades, type TradeReview } from '../domain/review';
+import { loginBcoin, loadBcoinSession } from './bcoin-auth';
+import { bcoinDataDir, bcoinDataSyncedAt, loadBcoinTrades } from './bcoin-data';
+import { registerBcoinSyncRoutes } from './bcoin-sync-routes';
+import { runBcoinSync } from './bcoin-sync';
 import {
   DEFAULT_MARKET_DATA_SOURCE,
   isMarketDataSource,
@@ -16,9 +20,10 @@ import { resolveDataPath } from './data-root';
 import { binanceInstrumentMetadata } from './binance-instrument-metadata';
 import { BinanceTickerSource } from './binance-tickers';
 import { BitgetClient } from './bitget-client';
-import { historyPositionToTrade } from './bitget-import';
 import { clearBitgetKeys, loadBitgetKeys, saveBitgetKeys } from './bitget-keys';
 import { BitgetPositionStore } from './bitget-position-store';
+import { loadOwnBitgetTrades } from './bitget-trades';
+import type { Trade } from '../domain/trade';
 import { registerBitgetRoutes, type BitgetRoutesDependencies } from './bitget-routes';
 import { BitgetSyncService } from './bitget-sync';
 import { CandlestickService } from './candlestick-service';
@@ -97,17 +102,21 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       const bitgetPositionStore = new BitgetPositionStore(resolveDataPath('review.sqlite'));
       const okxInstrumentService = new OkxInstrumentService();
 
-      // Tag NAMES stay global while counts remain module-scoped.
+      // 交易复盘 is ONE module spanning 浪浪 xlsx + 个人 Bitget 仓位 + 币coin
+      // 订阅高手(Bit害害)操作: tag counts cover all three (module-scoped, like
+      // every module before), while tag NAMES stay global. `bitget` remains a
+      // legacy alias so an already-open old tab's save still lands in the scope.
+      const loadMyBitgetTrades = (): Trade[] => (loadBitgetKeys() === null ? [] : loadOwnBitgetTrades(bitgetPositionStore));
+      const loadBcoinQueueTrades = (): Trade[] => loadBcoinTrades();
       const scopedReviewsForModule = (module?: string): TradeReview[] => {
         const allReviews = reviewStore.listReviews();
         if (module === 'paper') return scopeReviewsToPaperRounds(allReviews);
-        if (module === 'trade') return scopeReviewsToTrades(allReviews, trades.map((trade) => trade.id));
-        if (module === 'bitget') {
-          const ids = bitgetPositionStore
-            .listAll()
-            .map((cached, sequence) => historyPositionToTrade(cached.row, sequence))
-            .filter((trade): trade is NonNullable<ReturnType<typeof historyPositionToTrade>> => trade !== null)
-            .map((trade) => trade.id);
+        if (module === 'trade' || module === 'bitget') {
+          const ids = [
+            ...trades.map((trade) => trade.id),
+            ...loadMyBitgetTrades().map((trade) => trade.id),
+            ...loadBcoinQueueTrades().map((trade) => trade.id),
+          ];
           return scopeReviewsToTrades(allReviews, ids);
         }
         return allReviews;
@@ -115,7 +124,14 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
 
       // Registration order is an HTTP contract (Connect prefix matching), not
       // incidental file layout. Keep it in sync with the workflow Modules.
-      registerReviewRoutes(server, { trades, reviewStore, scopedReviewsForModule });
+      registerReviewRoutes(server, {
+        trades,
+        reviewStore,
+        scopedReviewsForModule,
+        loadMyBitgetTrades,
+        loadBcoinTrades: loadBcoinQueueTrades,
+        bitgetConfigured: () => loadBitgetKeys() !== null,
+      });
       registerFreeReplayInstrumentRoutes(server, {
         createBinanceInstruments: binanceInstrumentMetadata,
         okxInstruments: okxInstrumentService,
@@ -136,13 +152,20 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       registerScanRoutes(server, { defaultSource, coinScanServices, marketHeatServices });
 
       const bitgetDependencies: BitgetRoutesDependencies = {
-        reviewStore,
         bitgetPositionStore,
-        scopedReviewsForModule,
         keys: { load: loadBitgetKeys, save: saveBitgetKeys, clear: clearBitgetKeys },
         createSyncService: (keys) => new BitgetSyncService(new BitgetClient(keys), bitgetPositionStore),
       };
       registerBitgetRoutes(server, bitgetDependencies);
+
+      // 订阅实盘（币coin）登录/同步 — the fetcher's arm64 native lib runs via
+      // WSL+qemu on Windows; see src/server/bcoin-sync.ts.
+      registerBcoinSyncRoutes(server, {
+        login: (phone, password) => loginBcoin(phone, password),
+        loadSession: () => loadBcoinSession(),
+        sync: () => runBcoinSync(bcoinDataDir()),
+        syncedAt: () => bcoinDataSyncedAt(),
+      });
 
       // Visual analysis is deliberately appended after every existing route.
       // Constructing the Renderer does not launch Chromium; its first render does.

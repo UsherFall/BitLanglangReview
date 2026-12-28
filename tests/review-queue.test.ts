@@ -28,6 +28,22 @@ describe('Review Queue', () => {
     expect(buildReviewQueue(sampleTrades, sampleReviews, { starred: 'yes' }).map((trade) => trade.id)).toEqual(['t2']);
     expect(buildReviewQueue(sampleTrades, sampleReviews, { starred: 'no' }).map((trade) => trade.id)).toEqual(['t1', 't3']);
   });
+
+  it('filters by review source key derived from id prefix (never from xlsx sourceNote); empty/absent/all means no source filter', () => {
+    const trades = [
+      makeTrade({ id: 'bc-1', sourceNote: 'bcoin:Bit害害/Bitget-4', entryTime: '2022-05-24T10:00:00.000+08:00' }),
+      makeTrade({ id: 'bg-1', sourceNote: 'bitget:history-position', entryTime: '2022-05-24T11:00:00.000+08:00' }),
+      // xlsx 浪浪: raw sha256-hex id, sourceNote is the 备注 column (多次卖出), NOT a source tag.
+      makeTrade({ id: 'a'.repeat(64), sourceNote: '多次卖出', entryTime: '2022-05-24T12:00:00.000+08:00' }),
+    ];
+    expect(buildReviewQueue(trades, [], { source: 'bcoin:Bit害害/Bitget-4' }).map((trade) => trade.id)).toEqual(['bc-1']);
+    expect(buildReviewQueue(trades, [], { source: 'bitget:history-position' }).map((trade) => trade.id)).toEqual(['bg-1']);
+    expect(buildReviewQueue(trades, [], { source: 'xlsx:langlang' }).map((trade) => trade.id)).toEqual(['a'.repeat(64)]);
+    // A 备注 value is never a source key: filtering on it matches nothing.
+    expect(buildReviewQueue(trades, [], { source: '多次卖出' })).toEqual([]);
+    expect(buildReviewQueue(trades, [], { source: '' }).map((trade) => trade.id)).toEqual(['bc-1', 'bg-1', 'a'.repeat(64)]);
+    expect(buildReviewQueue(trades, [], { source: 'all' }).map((trade) => trade.id)).toEqual(['bc-1', 'bg-1', 'a'.repeat(64)]);
+  });
 });
 
 const sampleTrades: Trade[] = [

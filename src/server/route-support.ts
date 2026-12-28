@@ -30,6 +30,7 @@ export function toQueueOptions(params: URLSearchParams): ReviewQueueOptions {
     tag: params.get('tag') || undefined,
     starred: (params.get('starred') as ReviewQueueOptions['starred']) || undefined,
     noteState: (params.get('noteState') as ReviewQueueOptions['noteState']) || undefined,
+    source: params.get('source') || undefined,
     sortField: (params.get('sortField') as ReviewQueueOptions['sortField']) || undefined,
     sortDirection: (params.get('sortDirection') as ReviewQueueOptions['sortDirection']) || undefined,
   };

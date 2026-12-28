@@ -196,7 +196,7 @@ body.sidebar-resizing {
 
 .mode-switch {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 12px;
   border-bottom: 1px solid #2d333b;
@@ -2037,6 +2037,53 @@ label,
   border-bottom: 1px solid #2d333b;
   display: grid;
   gap: 10px;
+}
+
+/* 交易复盘侧栏两条数据源栏（个人 Bitget 仓位 / 币coin 订阅实盘）的小标题 */
+.bitget-control-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #c9d1d9;
+  letter-spacing: 0.02em;
+}
+
+/* 交易复盘最上面的「来源」选择：独立于筛选区，选完来源才在下方出现对应数据源栏 */
+.source-select-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #2d333b;
+  background: #12161d;
+}
+
+.source-select-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+  white-space: nowrap;
+}
+
+.source-select-bar select {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  border: 1px solid #303844;
+  border-radius: 6px;
+  background: #161b22;
+  color: #d6dee7;
+  padding: 0 8px;
+}
+
+/* 浪浪 xlsx 交割单只读：来源选中它时没有登录/同步栏，给一句说明 */
+.source-readonly-hint {
+  margin: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid #2d333b;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8b949e;
 }
 
 .bitget-form {

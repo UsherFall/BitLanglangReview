@@ -1,21 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registerBitgetRoutes } from '../src/server/bitget-routes';
+import { registerBitgetRoutes, type BitgetRoutesDependencies } from '../src/server/bitget-routes';
 import type { BitgetPositionStore } from '../src/server/bitget-position-store';
-import { ReviewStore } from '../src/server/review-store';
 import { captureRoutes, invokeRoute } from './route-test-utils';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
 
-let reviewStore: ReviewStore | undefined;
 afterEach(() => {
-  reviewStore?.close();
-  reviewStore = undefined;
   vi.useRealTimers();
 });
 
+/** Registers config+sync with a configured key and a stubbed sync service. */
 function configuredSyncRoute(maxUtime: number | null) {
-  reviewStore = new ReviewStore(':memory:');
   const sync = vi.fn(async (input: { fromMs: number; wipe?: boolean }) => ({
     fetchedRows: 0,
     uniqueRows: 0,
@@ -27,9 +23,7 @@ function configuredSyncRoute(maxUtime: number | null) {
   const readMaxUtime = vi.fn(() => maxUtime);
   const positionStore = { maxUtime: readMaxUtime } as unknown as BitgetPositionStore;
   const { handlers } = captureRoutes((server) => registerBitgetRoutes(server, {
-    reviewStore: reviewStore!,
     bitgetPositionStore: positionStore,
-    scopedReviewsForModule: () => [],
     keys: {
       load: () => ({ apiKey: 'key', secret: 'secret', passphrase: 'pass' }),
       save: vi.fn(),
@@ -41,29 +35,21 @@ function configuredSyncRoute(maxUtime: number | null) {
 }
 
 describe('registerBitgetRoutes', () => {
-  it('isolates key/sync Adapters and returns an empty unconfigured queue', async () => {
-    reviewStore = new ReviewStore(':memory:');
+  it('owns only key config + sync; the merged queue is read from /api/trades', async () => {
     const save = vi.fn();
     const clear = vi.fn();
     const createSyncService = vi.fn();
-    const listAll = vi.fn(() => { throw new Error('unconfigured queue must not list positions'); });
-    const positionStore = {
-      listAll,
-      listOrdersBySymbol: vi.fn(() => new Map()),
-    } as unknown as BitgetPositionStore;
-    const { handlers, order } = captureRoutes((server) => registerBitgetRoutes(server, {
-      reviewStore: reviewStore!,
-      bitgetPositionStore: positionStore,
-      scopedReviewsForModule: () => [],
+    const deps: BitgetRoutesDependencies = {
+      bitgetPositionStore: { maxUtime: vi.fn(() => null) } as unknown as BitgetPositionStore,
       keys: { load: () => null, save, clear },
       createSyncService,
-    }));
-    expect(order).toEqual(['/api/bitget/config', '/api/bitget/sync', '/api/bitget/trades']);
+    };
+    const { handlers, order } = captureRoutes((server) => registerBitgetRoutes(server, deps));
+    expect(order).toEqual(['/api/bitget/config', '/api/bitget/sync']);
 
-    const queue = await invokeRoute(handlers.get('/api/bitget/trades')!);
-    expect(queue.status).toBe(200);
-    expect(queue.json).toMatchObject({ trades: [], instruments: [], configured: false, tags: [], tagCounts: {} });
-    expect(listAll).not.toHaveBeenCalled();
+    const status = await invokeRoute(handlers.get('/api/bitget/config')!);
+    expect(status.status).toBe(200);
+    expect(status.json).toEqual({ configured: false });
 
     const invalid = await invokeRoute(handlers.get('/api/bitget/config')!, { method: 'POST', body: {} });
     expect(invalid.status).toBe(400);
@@ -74,6 +60,10 @@ describe('registerBitgetRoutes', () => {
     expect(saved.status).toBe(200);
     expect(saved.json).toEqual({ configured: true });
     expect(save).toHaveBeenCalledWith(validKeys);
+
+    const cleared = await invokeRoute(handlers.get('/api/bitget/config')!, { method: 'DELETE' });
+    expect(cleared.status).toBe(200);
+    expect(clear).toHaveBeenCalledOnce();
 
     const sync = await invokeRoute(handlers.get('/api/bitget/sync')!, { method: 'POST', body: {} });
     expect(sync.status).toBe(400);

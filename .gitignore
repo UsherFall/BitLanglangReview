@@ -32,3 +32,10 @@ data.zip
 # Local scratch: npm cache and manual backups.
 .npm-cache/
 backup/
+.tmp/
+
+# 币coin fetcher (tools/bcoin-fetcher): login token, in-place output and Python
+# caches stay local. Review data itself lives in data/bcoin (already ignored).
+tools/bcoin-fetcher/session.json
+tools/bcoin-fetcher/data/
+tools/bcoin-fetcher/__pycache__/

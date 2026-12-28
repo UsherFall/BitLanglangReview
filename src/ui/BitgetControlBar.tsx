@@ -13,7 +13,7 @@ const RANGE_OPTIONS = [
   { label: '最近 90 天', days: 90 },
 ];
 
-/** 侧栏顶部的小配置/同步条，仅出现在 Bitget 复盘模式。密钥只写本机文件，任何响应不回显。 */
+/** 侧栏顶部的「个人 Bitget 仓位」密钥/同步条，出现在交易复盘模式。密钥只写本机文件，任何响应不回显。 */
 export function BitgetControlBar({ onDataChanged }: Props) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [apiKey, setApiKey] = useState('');
@@ -104,12 +104,13 @@ export function BitgetControlBar({ onDataChanged }: Props) {
   }
 
   if (configured === null) {
-    return <div className="bitget-control bitget-status">加载 Bitget 配置…</div>;
+    return <div className="bitget-control bitget-status">个人 Bitget 仓位 · 加载配置…</div>;
   }
 
   if (configured === false) {
     return (
       <div className="bitget-control">
+        <span className="bitget-control-title">个人 Bitget 仓位</span>
         <form className="bitget-form" onSubmit={(event) => void handleSave(event)}>
           <input type="text" placeholder="API Key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} autoComplete="off" />
           <input type="password" placeholder="Secret" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" />
@@ -124,6 +125,7 @@ export function BitgetControlBar({ onDataChanged }: Props) {
 
   return (
     <div className="bitget-control">
+      <span className="bitget-control-title">个人 Bitget 仓位</span>
       <div className="bitget-sync-row">
         <select aria-label="同步范围" value={range} onChange={(event) => setRange(event.target.value)}>
           <option value="auto">自动续拉（空库近 90 天）</option>

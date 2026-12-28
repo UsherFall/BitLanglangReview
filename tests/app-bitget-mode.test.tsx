@@ -49,11 +49,13 @@ function makeFetch(options: { configured: boolean; syncResult?: unknown; bitgetT
     if (url === '/api/bitget/sync') {
       return new Response(JSON.stringify(options.syncResult ?? { fetchedRows: 0, uniqueRows: 0 }));
     }
-    if (url.startsWith('/api/bitget/trades')) {
-      return new Response(JSON.stringify({ trades: options.bitgetTrades ?? [], instruments: [], configured: options.configured, tags: [], tagCounts: {} }));
+    if (url === '/api/bcoin/status' && !init?.method) {
+      return new Response(JSON.stringify({ loggedIn: false }));
     }
+    // 交易复盘 merged queue endpoint (was /api/bitget/trades before the merge).
     if (url.startsWith('/api/trades')) {
-      return new Response(JSON.stringify({ trades: [], instruments: [], tags: [], tagCounts: {} }));
+      const trades = options.bitgetTrades ?? [];
+      return new Response(JSON.stringify({ trades, instruments: [...new Set((trades as { instrument: string }[]).map((trade) => trade.instrument))], configured: options.configured, tags: [], tagCounts: {} }));
     }
     if (url.startsWith('/api/candles')) return new Response(JSON.stringify({ candles: [] }));
     if (url.startsWith('/api/drawings')) return new Response(JSON.stringify({ drawings: [] }));
@@ -99,7 +101,7 @@ describe('Bitget review module', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     await waitFor(() => expect(screen.getByPlaceholderText('API Key')).toBeInTheDocument());
     expect(screen.getByPlaceholderText('Secret')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Passphrase')).toBeInTheDocument();
@@ -112,7 +114,7 @@ describe('Bitget review module', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     await waitFor(() => expect(screen.getByPlaceholderText('API Key')).toBeInTheDocument());
 
     fireEvent.change(screen.getByPlaceholderText('API Key'), { target: { value: 'key' } });
@@ -128,7 +130,7 @@ describe('Bitget review module', () => {
     const syncRequest = fetchMock.mock.calls.find(([url, init]) => url === '/api/bitget/sync' && init?.method === 'POST');
     expect(JSON.parse(syncRequest?.[1]?.body ?? '{}')).toEqual({});
     // The trade queue endpoint for the Bitget source was hit.
-    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/bitget/trades'))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/trades'))).toBe(true);
     vi.unstubAllGlobals();
   });
 
@@ -137,7 +139,7 @@ describe('Bitget review module', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '同步仓位' })).toBeInTheDocument());
     fireEvent.change(screen.getByRole('combobox', { name: '同步范围' }), { target: { value: '7' } });
 
@@ -158,7 +160,7 @@ describe('Bitget review module', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '同步仓位' })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: '清除密钥' }));
@@ -172,7 +174,7 @@ describe('Bitget review module', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: '个人交割单复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘' }));
     // 10/21: the personal-review chart fetches its candlesticks from BITGET -
     // the position's entry price comes from Bitget, so the candles must too.
     await waitFor(() => {

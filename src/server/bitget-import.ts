@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BitgetOrder } from '../domain/bitget-order';
-import { bitgetSymbolToOkxInstrument, historyPositionRowKey, type BitgetHistoryPosition } from '../domain/bitget-position';
+import { bitgetSymbolToOkxInstrument, BITGET_HISTORY_POSITION_SOURCE, historyPositionRowKey, type BitgetHistoryPosition } from '../domain/bitget-position';
 import type { ClosedRound } from '../domain/bitget-round-orders';
 import { epochMsToShanghaiIso } from '../domain/shanghai-time';
 import type { Direction, Trade, TradePoint } from '../domain/trade';
@@ -50,7 +50,7 @@ export function historyPositionToTrade(row: BitgetHistoryPosition, sequence: num
     exitTime,
     holdingMinutes: Math.max(0, Math.round((utime - ctime) / 60000)),
     amplitude: null,
-    sourceNote: 'bitget:history-position',
+    sourceNote: BITGET_HISTORY_POSITION_SOURCE,
   };
 }
 

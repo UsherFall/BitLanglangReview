@@ -21,6 +21,12 @@ export type BitgetHistoryPosition = {
   utime: string;
 };
 
+/** sourceNote every mapped Bitget history-position `Trade` carries. Also the
+ * `sources` payload key for MY OWN Bitget source in the merged 交易复盘
+ * queue, and the UI's default 来源 filter value. (浪浪 is the xlsx 交割单
+ * source; 币coin 高手 is Bit害害.) */
+export const BITGET_HISTORY_POSITION_SOURCE = 'bitget:history-position';
+
 /**
  * Maps a Bitget USDT-M symbol (`BTCUSDT`) to the OKX-style instrument the
  * review charts and candlestick cache use (`BTC-USDT-SWAP`). Returns null when
