@@ -9,6 +9,8 @@ import {
   type CreateVisualAnalysisRunInput,
   type VisualAnalysisHeatLimit,
 } from '../domain/visual-analysis';
+import { CopyInstrumentButton } from './CopyInstrumentButton';
+import { CapitalFlowBadge } from './CapitalFlowBadge';
 import { formatSigned, formatVolume, MarketHeatView } from './market-heat-view';
 
 const COLLAPSED_ROW_COUNT = 20;
@@ -50,7 +52,10 @@ function recency(row: HeatRow) {
 export function HeatScanResults({
   result,
   label,
+  capitalFlowAnchor,
   onOpenChart,
+  onOpenReview,
+  onStartReview,
   onStartVisualAnalysis,
   visualAnalysisStarting = false,
   visualAnalysisActive = false,
@@ -59,7 +64,11 @@ export function HeatScanResults({
 }: {
   result: MarketHeatResult;
   label: string;
+  /** ISO timestamp from the displayed heat snapshot; no live form/Date.now(). */
+  capitalFlowAnchor?: string;
   onOpenChart?: (instrument: string) => void;
+  onOpenReview?: (instrument: string, queue: readonly string[]) => void;
+  onStartReview?: (queue: readonly string[]) => void;
   onStartVisualAnalysis?: (input: CreateVisualAnalysisRunInput) => Promise<void>;
   visualAnalysisStarting?: boolean;
   visualAnalysisActive?: boolean;
@@ -78,10 +87,17 @@ export function HeatScanResults({
   const visibleRows = showAllRows ? filteredRows : filteredRows.slice(0, COLLAPSED_ROW_COUNT);
   const hiddenRows = filteredRows.length - visibleRows.length;
   const scoredCount = candidates.filter((row) => row.activityScore != null).length;
+  const reviewQueue = filteredRows.map((row) => row.instrument);
+  const canOpenChart = Boolean(onOpenReview || onOpenChart);
 
   function changeFilter(next: ActivityFilter) {
     setFilter(next);
     setShowAllRows(false);
+  }
+
+  function openReviewFor(instrument: string) {
+    if (onOpenReview) onOpenReview(instrument, reviewQueue);
+    else onOpenChart?.(instrument);
   }
 
   async function startVisualAnalysis() {
@@ -112,12 +128,23 @@ export function HeatScanResults({
       <header className="detail-header">
         <div>
           <h1>选品结果 · 活跃度</h1>
-          <p>{label} · 市场温度看背景，活跃榜决定先看哪张图</p>
+          <p>{label} · 资金面与市场温度看背景，活跃榜决定先看哪张图</p>
         </div>
       </header>
       <section className="market-heat-panel heat-scan-results">
         <div className="market-heat-body">
-          <MarketHeatView result={result} layout="columns" showBoards={!hasActivity} />
+          <div className="heat-context-grid" aria-label="市场背景">
+            {capitalFlowAnchor && (
+              <section className="heat-context-flow" aria-label="资金面">
+                <CapitalFlowBadge entryTime={capitalFlowAnchor} />
+                <p>USDT+USDC 稳定币净增发 · 7日 / 30日购买力方向</p>
+              </section>
+            )}
+            <section className="heat-context-temperature" aria-label="市场温度">
+              <div className="heat-context-title">市场温度</div>
+              <MarketHeatView result={result} layout="columns" showBoards={!hasActivity} />
+            </section>
+          </div>
           {onStartVisualAnalysis && (
             <section className="visual-analysis-entry" aria-label="创建 AI 行情分析">
               <label>
@@ -156,15 +183,26 @@ export function HeatScanResults({
                     活跃池 {result.activityPoolSize ?? candidates.length} · 可计算 {scoredCount} · 当前显示 {visibleRows.length}/{filteredRows.length}
                   </p>
                 </div>
-                <label className="heat-activity-sort">
-                  排序
-                  <select aria-label="活跃榜排序" value={sortMode} onChange={(event) => setSortMode(event.target.value as ActivitySort)}>
-                    <option value="activity">综合活跃</option>
-                    <option value="volume">成交额倍数</option>
-                    <option value="range">波幅倍数</option>
-                    <option value="absoluteChange">24h绝对涨跌</option>
-                  </select>
-                </label>
+                <div className="heat-activity-heading-actions">
+                  {onStartReview && reviewQueue.length > 0 && (
+                    <button
+                      type="button"
+                      className="coin-scan-copy heat-review-start"
+                      onClick={() => onStartReview(reviewQueue)}
+                    >
+                      开始筛图
+                    </button>
+                  )}
+                  <label className="heat-activity-sort">
+                    排序
+                    <select aria-label="活跃榜排序" value={sortMode} onChange={(event) => setSortMode(event.target.value as ActivitySort)}>
+                      <option value="activity">综合活跃</option>
+                      <option value="volume">成交额倍数</option>
+                      <option value="range">波幅倍数</option>
+                      <option value="absoluteChange">24h绝对涨跌</option>
+                    </select>
+                  </label>
+                </div>
               </div>
               <div className="heat-activity-filters" aria-label="活跃榜筛选">
                 {([
@@ -195,7 +233,7 @@ export function HeatScanResults({
                       <th>近4h强度</th>
                       <th>24h涨跌</th>
                       <th>24h成交额</th>
-                      {onOpenChart && <th>操作</th>}
+                      {canOpenChart && <th>操作</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -210,8 +248,13 @@ export function HeatScanResults({
                           <td className={`heat-recency ${recent.className}`}>{recent.label}</td>
                           <td className={row.changePct >= 0 ? 'profit' : 'loss'}>{formatSigned(row.changePct)}</td>
                           <td>≈{formatVolume(row.windowQuoteVolume)}</td>
-                          {onOpenChart && (
-                            <td><button type="button" className="coin-scan-copy" onClick={() => onOpenChart(row.instrument)}>看图</button></td>
+                          {canOpenChart && (
+                            <td>
+                              <div className="heat-row-actions">
+                                <CopyInstrumentButton instrument={row.instrument} />
+                                <button type="button" className="coin-scan-copy" onClick={() => openReviewFor(row.instrument)}>看图</button>
+                              </div>
+                            </td>
                           )}
                         </tr>
                       );

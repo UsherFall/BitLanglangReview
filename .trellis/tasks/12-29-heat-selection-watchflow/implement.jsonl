@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "选品扫描快照、App/本地状态的归属与恢复边界"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "OtherCoinChart、App 图表浮层与画线兼容约束"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "新筛图 hook 的 effect、StrictMode、ref/state 规则"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "聚焦测试、真实浏览器与 jsdom 限制"}
+{"file": ".trellis/spec/server/market-heat.md", "reason": "热度结果、source/anchor/scannedAt 与快照语义"}

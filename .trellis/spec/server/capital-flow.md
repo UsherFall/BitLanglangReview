@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-The trade-review detail title row always shows a compact 资金面 reading beside the instrument, e.g. `当前热度：偏冷`. It replaces the old trade-review「热度」button; there is **no new header button and no floating panel**. The original timeframe/action controls keep their exact size and wrap behaviour, and `.chart-float-stack` remains only for 其他币 / 龙头.
+The trade-review detail title row always shows a compact 资金面 reading beside the instrument, e.g. `资金面：偏冷`. It replaces the old trade-review「热度」button; there is **no new header button and no floating panel**. The original timeframe/action controls keep their exact size and wrap behaviour, and `.chart-float-stack` remains only for 其他币 / 龙头.
 
 It is deliberately separate from **Market Temperature** (price breadth): capital flow reads stablecoin supply, while market heat reads the Top80 24h move distribution. Market Heat remains in 选品 (`HeatScanResults` / `/api/scan?method=heat`); `MarketHeatPanel` / `GET /api/market-heat` stay in the codebase but App no longer mounts them.
 
@@ -34,9 +34,9 @@ Covers:
 - **F&G**: context only; extreme when `value <= 25` or `value >= 75`. It is cached and fetched with a shorter timeout; failure degrades to `fearGreed: null` plus warning `F&G 暂时取不到，不影响资金面主指标`, never fails the stablecoin reading. Failed FNG attempts back off 5 min.
 - **Caching**: raw series cached in memory 30 min (stablecoins + FNG); in-flight promises are shared. No SQLite table or persisted snapshot. Refreshing the page/restarting the server recomputes from the provider series; old trade anchors stay reproducible from history.
 - **Badge content**:
-  - success: `当前热度：<偏热|偏冷|降温|回暖|中性>` with tier colour; hover `title` carries `资金面：USDT+USDC 稳定币净增发 · 7日 … · 30日 … · 截至 … UTC（北京 08:00） · F&G …` and any warnings;
-  - loading: `当前热度：读取中…` (muted);
-  - error / invalid payload: `当前热度：—` with the error in `title`;
+  - success: `资金面：<偏热|偏冷|降温|回暖|中性>` with tier colour; hover `title` carries `资金面：USDT+USDC 稳定币净增发 · 7日 … · 30日 … · 截至 … UTC（北京 08:00） · F&G …` and any warnings;
+  - loading: `资金面：读取中…` (muted);
+  - error / invalid payload: `资金面：—` with the error in `title`;
   - no click target, no panel, no `aria-expanded`.
 - **Auto-fetch**: the badge mounts with the selected trade and fetches `/api/capital-flow?anchor=…`; changing entry time aborts the previous request and never shows the previous trade's reading. It is read-only and does not mark a trade reviewed.
 - **Layout**: badge lives inside `.detail-title-line` next to `h1`; `h1` text stays its own element (accessible heading name unchanged). No CSS overrides for `.timeframes`, button padding/min-width/font-size, `.chart-float-stack`, or header height.
@@ -50,13 +50,13 @@ Covers:
 | stablecoin provider failure or malformed payload | 502 with a readable message; no fake neutral |
 | FNG failure | 200 stablecoin result, `fearGreed: null`, warning; retry after 5 min |
 | anchor before the combined stablecoin history supports 1 day | 502 `稳定币历史数据不足，无法计算资金面` |
-| UI receives non-capital-flow 200 payload (e.g. test fallback `{}`) | show `当前热度：—` with `资金面返回格式异常`; never render `undefined` |
+| UI receives non-capital-flow 200 payload (e.g. test fallback `{}`) | show `资金面：—` with `资金面返回格式异常`; never render `undefined` |
 | selected trade changes while a request is in flight | old request aborted; old result never shown for the new trade |
 
 ## 5. Good / Base / Bad Cases
 
-- **Good**: 2024-06-12 20:53 Beijing PEOPLE entry → data day 2024-06-12; 7D −$442M, 30D +$814M, F&G 72 Greed → title-row badge `当前热度：降温`; hover includes those numbers.
-- **Base**: an entry at 00:15 Beijing reads the prior UTC day; 2023-12-05 main-rally sample → data day 2023-12-05, 7D +$480M, 30D +$3.69B, F&G 75 → `当前热度：偏热`.
+- **Good**: 2024-06-12 20:53 Beijing PEOPLE entry → data day 2024-06-12; 7D −$442M, 30D +$814M, F&G 72 Greed → title-row badge `资金面：降温`; hover includes those numbers.
+- **Base**: an entry at 00:15 Beijing reads the prior UTC day; 2023-12-05 main-rally sample → data day 2023-12-05, 7D +$480M, 30D +$3.69B, F&G 75 → `资金面：偏热`.
 - **Bad**: using `totalCirculatingUSD` (depeg noise); choosing the same calendar date at 00:15 Beijing (future by 8h); reading FNG for 6/13 at a 6/12 entry; hard-failing the badge because FNG timed out; re-adding a button to `.timeframes` or shrinking its controls.
 
 ## 6. Tests Required
@@ -64,7 +64,7 @@ Covers:
 - `tests/capital-flow.test.ts` — tier signs/flat thresholds, FNG extreme boundaries, as-of before/after 08:00 Beijing, 1D/7D/30D math, 30-bar history, no future FNG.
 - `tests/capital-flow-service.test.ts` — joins feeds, caches, TTL refetch, FNG failure warning/backoff, malformed/failed stablecoin feeds.
 - `tests/capital-flow-routes.test.ts` — registration, anchor parsing, 400/405/502, 200 payload.
-- `tests/capital-flow-badge.test.tsx` — loading → `当前热度：偏冷`; fetch URL/signal; tooltip details; 502/unrelated-200 show `—` with error title.
+- `tests/capital-flow-badge.test.tsx` — loading → `资金面：偏冷`; fetch URL/signal; tooltip details; 502/unrelated-200 show `—` with error title.
 - Manual browser smoke: old `热度` button absent; no new button in `.timeframes`; badge sits beside the instrument title; 1500/1366/1280 widths keep original button sizes; 2024-06-12 sample shows `降温`.
 
 ## 7. Wrong vs Correct

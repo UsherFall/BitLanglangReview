@@ -44,7 +44,7 @@ describe('CapitalFlowBadge', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows the current heat inline and fetches at the entry anchor', async () => {
+  it('shows the capital-flow reading inline and fetches at the entry anchor', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => okResponse(sample()));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -54,11 +54,11 @@ describe('CapitalFlowBadge', () => {
       `/api/capital-flow?anchor=${Date.parse(ENTRY)}`,
       expect.objectContaining({ signal: expect.anything() }),
     );
-    expect(screen.getByText(/当前热度：读取中/)).toBeInTheDocument();
+    expect(screen.getByText(/资金面：读取中/)).toBeInTheDocument();
     expect(await screen.findByText('降温')).toBeInTheDocument();
 
     const badge = screen.getByTitle(/USDT\+USDC/);
-    expect(badge).toHaveTextContent('当前热度：降温');
+    expect(badge).toHaveTextContent('资金面：降温');
     expect(badge.getAttribute('title')).toContain('7日 −$442M');
     expect(badge.getAttribute('title')).toContain('30日 +$814M');
     expect(badge.getAttribute('title')).toContain('F&G 72 · 贪婪');
@@ -69,7 +69,7 @@ describe('CapitalFlowBadge', () => {
 
     render(<CapitalFlowBadge entryTime={ENTRY} />);
 
-    expect(await screen.findByText(/当前热度：—/)).toBeInTheDocument();
+    expect(await screen.findByText(/资金面：—/)).toBeInTheDocument();
     expect(screen.getByTitle('稳定币数据获取失败：offline')).toBeInTheDocument();
   });
 
@@ -78,7 +78,7 @@ describe('CapitalFlowBadge', () => {
 
     render(<CapitalFlowBadge entryTime={ENTRY} />);
 
-    expect(await screen.findByText(/当前热度：—/)).toBeInTheDocument();
+    expect(await screen.findByText(/资金面：—/)).toBeInTheDocument();
     expect(screen.getByTitle('资金面返回格式异常')).toBeInTheDocument();
   });
 
@@ -98,7 +98,7 @@ describe('CapitalFlowBadge', () => {
 
     rerender(<CapitalFlowBadge entryTime={nextEntry} />);
     expect(screen.queryByText('降温')).toBeNull();
-    expect(screen.getByText(/当前热度：读取中/)).toBeInTheDocument();
+    expect(screen.getByText(/资金面：读取中/)).toBeInTheDocument();
 
     resolveSecond?.(okResponse(sample({ anchor: Date.parse(nextEntry), tier: 'hot' })));
     expect(await screen.findByText('偏热')).toBeInTheDocument();

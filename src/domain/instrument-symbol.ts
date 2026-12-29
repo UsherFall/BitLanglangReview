@@ -53,6 +53,15 @@ export function shortInstrument(instrument: string): string {
 }
 
 /**
+ * Text copied by selection copy buttons: the displayed short name, lowercased
+ * (`BTC-USDT-SWAP` -> `btc`, `BTCUSDT` -> `btcusdt`). Shared by every copy UI
+ * so the selection copy rule cannot drift.
+ */
+export function instrumentCopyText(instrument: string): string {
+  return shortInstrument(instrument).toLowerCase();
+}
+
+/**
  * The Bitget USDT-FUTURES symbol of an OKX-style instrument (10/21).
  *
  * `PEPE-USDT-SWAP` -> `PEPEUSDT`. Bitget and OKX use the SAME face value

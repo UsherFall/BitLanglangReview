@@ -10,7 +10,7 @@ import {
   type MarketDataSource,
   type ScanScope,
 } from '../domain/scan-scope';
-import { shortInstrument } from '../domain/instrument-symbol';
+import { instrumentCopyText, shortInstrument } from '../domain/instrument-symbol';
 import { orderScanRows } from './coin-scan-rows';
 import { SCAN_SCOPE_LABELS, SCAN_SOURCE_LABELS, snapshotContextLabel } from './scan-snapshot-view';
 
@@ -243,7 +243,7 @@ export function CoinScanResults({ result, snapshot, leaderCoins, onToggleLeaderC
   const [showAllRows, setShowAllRows] = useState(false);
 
   function copyInstrument(instrument: string) {
-    const copyText = shortInstrument(instrument).toLowerCase();
+    const copyText = instrumentCopyText(instrument);
     navigator.clipboard.writeText(copyText).then(() => {
       setCopiedInstrument(instrument);
       window.setTimeout(() => {

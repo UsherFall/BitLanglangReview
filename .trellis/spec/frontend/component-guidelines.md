@@ -174,7 +174,7 @@ Free Replay must keep `progressTime` separate from `cursorTime`. Switching Revie
 
 ## Market Heat Panel
 
-`MarketHeatPanel.tsx` was the floating review-detail panel opened by the old 热度 button in the trade/bitget detail header. **The trade-review header now shows `CapitalFlowBadge` (资金面: `当前热度：偏冷/…`) inline beside the instrument title; `MarketHeatPanel` is no longer mounted in App, while 选品 heat stays.** The legacy panel contracts remain:
+`MarketHeatPanel.tsx` was the floating review-detail panel opened by the old 热度 button in the trade/bitget detail header. **The trade-review header now shows `CapitalFlowBadge` (资金面: `资金面：偏冷/…`) inline beside the instrument title; `MarketHeatPanel` is no longer mounted in App, while 选品 heat stays.** The legacy panel contracts remain:
 
 - Props `{ instrument, entryTime, onClose }`; the heat anchor is the trade's entry time (no entry/exit toggle), and the request is `GET /api/market-heat?anchor=<epochMs>&instrument=<symbol>`, guarded against stale responses. Switching to a different trade CLOSES the panel (App effect on `selectedId`) — a whole-pool candle fetch happens per new anchor, so a reading is computed only when the reviewer clicks 热度 for the current trade; the server's per-anchor memo still makes reopening the same trade a zero-request hit.
 - Renders the 5-tier verdict (热市/偏热/中性/偏冷/冷市), the number row (中位涨跌 / 涨/跌家数 / 异动家数 / 覆盖数), the 涨幅榜/跌幅榜 boards, and the 休市/无行情/无法归一 skip summary plus rate-limit warnings. The reviewed coin's row is highlighted and suffixed `· 复盘币`.

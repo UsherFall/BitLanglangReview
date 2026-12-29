@@ -29,7 +29,7 @@ export function CapitalFlowBadge({ entryTime }: CapitalFlowBadgeProps) {
         className={`capital-flow-badge ${unavailable ? 'unavailable' : 'loading'}`}
         title={flow.error ?? '正在读取资金面'}
       >
-        当前热度：{unavailable ? '—' : '读取中…'}
+        资金面：{unavailable ? '—' : '读取中…'}
       </span>
     );
   }
@@ -46,7 +46,7 @@ export function CapitalFlowBadge({ entryTime }: CapitalFlowBadgeProps) {
 
   return (
     <span className={`capital-flow-badge ${tier}`} title={detail}>
-      当前热度：<b>{CAPITAL_FLOW_TIER_LABEL[tier]}</b>
+      资金面：<b>{CAPITAL_FLOW_TIER_LABEL[tier]}</b>
     </span>
   );
 }

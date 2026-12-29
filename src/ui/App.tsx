@@ -30,10 +30,12 @@ import { candlestickAtTime, formatCandlestickPrice, formatHoverPricePercentage, 
 import { CoinScanPanel, CoinScanResults } from './CoinScanPanel';
 import { nextMagnetMode, type MagnetMode } from './drawing-snap';
 import { useChartDrawings } from './chart-drawing';
+import { HeatReviewDrawer } from './HeatReviewDrawer';
 import { HeatScanResults } from './HeatScanResults';
 import { VisualAnalysisPanel } from './VisualAnalysisPanel';
 import { createVisualAnalysisRun, isVisualAnalysisRunActive } from './visual-analysis-api';
 import { loadStoredVisualAnalysisRunId, storeVisualAnalysisRunId } from './visual-analysis-run-pointer';
+import { useHeatReview } from './use-heat-review';
 import { useScanWorkspace } from './use-scan-workspace';
 import { snapshotContextLabel } from './scan-snapshot-view';
 import { BitgetControlBar } from './BitgetControlBar';
@@ -292,6 +294,11 @@ export function App() {
   // one workspace owner; App only hands them to the panel/results and uses the
   // selected source for the level drawer.
   const scan = useScanWorkspace(reviewMode === 'scan');
+  const scanResult = scan.result;
+  const heatReview = useHeatReview(
+    scanResult?.method === 'heat' ? scanResult : null,
+    reviewMode === 'scan',
+  );
   // The server owns execution. App keeps only the current id and entry rails so
   // leaving 选品 never cancels, clears, or reconstructs the background run. The
   // pointer to that run survives a page reload in localStorage.
@@ -737,7 +744,6 @@ export function App() {
   const freeReplayCurrentCandle = freeReplay ? currentCursorCandle(freeReplayCandles, freeReplay.cursorTime) : null;
   const replayEnded = reviewStatus === 'ended';
   const paperStats = paperTradingStats(paperTrading, freeReplayCurrentCandle);
-  const scanResult = scan.result;
   // 11/02 标记层换成交割单复盘管线：点集纯函数锚定到包含成交时刻的已加载K线
   // （修复跨周期做单后标记左移一根粗蜡烛），隐藏眼睛只留焦点单。
   // 10-30：锚定数据集 = 图表的活动数据集 —— 焦点态下焦点单的开仓点在游标窗口
@@ -1038,7 +1044,15 @@ export function App() {
               <HeatScanResults
                 result={scanResult.data}
                 label={snapshotContextLabel(scanResult)}
-                onOpenChart={openLevelDrawer}
+                capitalFlowAnchor={new Date(scanResult.anchor).toISOString()}
+                onOpenReview={(instrument, queue) => {
+                  setDrawTarget(null);
+                  heatReview.openReview(queue, instrument);
+                }}
+                onStartReview={(queue) => {
+                  setDrawTarget(null);
+                  heatReview.startReview(queue);
+                }}
                 onStartVisualAnalysis={startVisualAnalysis}
                 visualAnalysisStarting={visualAnalysisStarting}
                 visualAnalysisActive={visualAnalysisActive}
@@ -1059,7 +1073,10 @@ export function App() {
                 onToggleLeaderCoin={toggleLeaderCoin}
                 demotedCoins={demotedCoins}
                 onToggleDemotedCoin={toggleDemotedCoin}
-                onDrawLevel={openLevelDrawer}
+                onDrawLevel={(instrument) => {
+                  heatReview.closeReview();
+                  openLevelDrawer(instrument);
+                }}
               />
             )}
             {drawTarget && (
@@ -1095,6 +1112,15 @@ export function App() {
                   />
                 </div>
               </div>
+            )}
+            {!drawTarget && scanResult && scanResult.method === 'heat' && heatReview.reviewInstrument && heatReview.reviewQueue && (
+              <HeatReviewDrawer
+                snapshot={scanResult}
+                instrument={heatReview.reviewInstrument}
+                queue={heatReview.reviewQueue}
+                onClose={heatReview.closeReview}
+                onNext={heatReview.next}
+              />
             )}
           </>
         ) : selectedTrade ? (

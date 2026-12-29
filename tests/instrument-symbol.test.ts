@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { BINANCE_SYMBOL_ALIASES, canonicalInstrument, okxInstrumentToBitgetSymbol, resolveCandleChain, shortInstrument } from '../src/domain/instrument-symbol';
+import {
+  BINANCE_SYMBOL_ALIASES,
+  canonicalInstrument,
+  instrumentCopyText,
+  okxInstrumentToBitgetSymbol,
+  resolveCandleChain,
+  shortInstrument,
+} from '../src/domain/instrument-symbol';
 
 const TRADING = new Map([
   ['BTCUSDT', 'TRADING'],
@@ -103,6 +110,26 @@ describe('shortInstrument（展示用）', () => {
   it('去掉 OKX 后缀，其它原样', () => {
     expect(shortInstrument('BTC-USDT-SWAP')).toBe('BTC');
     expect(shortInstrument('BTCUSDT')).toBe('BTCUSDT');
+  });
+});
+
+describe('instrumentCopyText（复制用）', () => {
+  it('OKX：复制短名的小写形式', () => {
+    expect(instrumentCopyText('BTC-USDT-SWAP')).toBe('btc');
+    expect(instrumentCopyText('PEPE-USDT-SWAP')).toBe('pepe');
+    expect(instrumentCopyText('1000PEPE-USDT-SWAP')).toBe('1000pepe');
+  });
+
+  it('Bitget/Binance：保留 USDT 后缀并整体小写', () => {
+    expect(instrumentCopyText('BTCUSDT')).toBe('btcusdt');
+    expect(instrumentCopyText('ETHUSDT')).toBe('ethusdt');
+    expect(instrumentCopyText('BTCUSDT_PERP')).toBe('btcusdt_perp');
+  });
+
+  it('与 shortInstrument(instrument).toLowerCase() 完全一致', () => {
+    for (const instrument of ['BTC-USDT-SWAP', 'BTCUSDT', 'ETHUSDT', '1000PEPE-USDT-SWAP', 'btcusdt', '']) {
+      expect(instrumentCopyText(instrument)).toBe(shortInstrument(instrument).toLowerCase());
+    }
   });
 });
 

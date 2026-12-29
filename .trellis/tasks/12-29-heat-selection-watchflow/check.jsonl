@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "检查本轮结论跟随当前快照、不跨扫描串状态"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "检查主升浪画线、OtherCoinChart 与图表源不回退"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "检查聚焦测试、全量测试和真实浏览器验收"}
+{"file": ".trellis/spec/server/market-heat.md", "reason": "检查筛选状态不污染热度结果和扫描事实"}

@@ -1,6 +1,8 @@
 # Market Heat (市场热度)
 
-> **12/28 update**: the trade-review detail header's「热度」button has been replaced by an inline 资金面 title-row badge (`当前热度：…`, see `capital-flow.md`). `MarketHeatPanel` / `GET /api/market-heat` remain in the codebase but App no longer mounts them in the trade detail; the 选品 path (`GET /api/scan?method=heat`, `HeatScanResults`) still uses `MarketHeatService`. The contracts below remain accurate for that scan path and the unmounted panel/route.
+> **12/28 update**: the trade-review detail header's「热度」button has been replaced by an inline 资金面 title-row badge (`资金面：…`, see `capital-flow.md`). `MarketHeatPanel` / `GET /api/market-heat` remain in the codebase but App no longer mounts them in the trade detail; the 选品 path (`GET /api/scan?method=heat`, `HeatScanResults`) still uses `MarketHeatService`. The contracts below remain accurate for that scan path and the unmounted panel/route.
+>
+> **12/29 update**: the 选品 heat results now have a transient chart-review layer (copy name and next chart); an earlier verdict/progress overlay was explicitly removed by the user. The page also displays an independent 资金面 reading (`CapitalFlowBadge`, anchored to the displayed snapshot) beside 市场温度; the readings are NOT combined into a score and do not affect candidate order. This service's result, order, thresholds, snapshot schema and HTTP contracts are untouched; see `frontend/state-management.md` for the ephemeral queue rules.
 
 ## 1. Scope / Trigger
 

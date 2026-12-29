@@ -2379,6 +2379,48 @@ label,
   min-height: 0;
 }
 
+/* 选品市场背景：资金面与市场温度并列，各自保留独立读数与口径。 */
+.heat-context-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.heat-context-flow {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #303844;
+  border-radius: 8px;
+  background: #11161d;
+}
+
+.heat-context-flow .capital-flow-badge {
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+.heat-context-flow p {
+  margin: 0;
+  color: #8b949e;
+  font-size: 12px;
+}
+
+.heat-context-temperature {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.heat-context-title {
+  color: #8b949e;
+  font-size: 12px;
+}
+
 /* 活跃度工作清单：市场温度退到背景层，候选和看图动作成为主路径。 */
 .heat-activity-section {
   display: grid;
@@ -2404,6 +2446,25 @@ label,
 
 .heat-activity-heading p {
   font-size: 12px;
+}
+
+.heat-activity-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.heat-review-start {
+  min-height: 30px;
+  border-color: #2f81f7;
+  background: #172554;
+  color: #dbeafe;
+}
+
+.heat-review-start:hover {
+  background: #1e3a8a;
 }
 
 .heat-activity-sort {
@@ -2483,6 +2544,13 @@ label,
   color: #8b949e;
 }
 
+.heat-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .heat-activity-help summary {
   width: max-content;
   color: #a5b4c4;
@@ -2495,9 +2563,47 @@ label,
     align-items: start;
   }
 
+  .heat-activity-heading-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
   .heat-activity-sort {
     width: 100%;
   }
+}
+
+/* 热度人工筛图：复用左侧宽图浮层，只保留币名、周期、下一只与关闭。 */
+.heat-review-head {
+  gap: 8px;
+}
+
+.heat-review-position {
+  flex: 0 0 auto;
+  color: #93c5fd;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-review-coin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.heat-review-coin strong {
+  color: #e6edf3;
+  font-size: 14px;
+}
+
+.heat-review-next {
+  flex: 0 0 auto;
+}
+
+.heat-review-next:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* 当前 AI 行情分析：内嵌在热度结果滚动区，不占 workspace 的额外 grid 行。 */

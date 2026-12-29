@@ -206,7 +206,7 @@ A five-tier heat reading of the market at a review anchor, shown in the 选品�
 _Avoid_: 大盘指数, 市场情绪打分
 
 **资金面 (Capital Flow)**:
-The always-visible compact reading in the trade title row (「当前热度：偏冷/降温/…」), replacing the old trade-review「热度」button. It auto-loads at a **Trade's** entry anchor from USDT+USDC circulating-supply net issuance over 1D / 7D / 30D (DefiLlama) plus Alternative.me Fear & Greed, without API keys or persistence; the supporting numbers are in its hover title. Daily values are UTC 00:00 (08:00 Beijing) and are aligned to the last complete day at or before the entry; the directional tier is 偏热 / 偏冷 / 降温 / 回暖 / 中性, derived from the signs of the 7D and 30D net-issuance percentages. It answers whether stablecoin buying power is expanding, not whether 大饼 is rising.
+The always-visible compact reading in the trade title row (「资金面：偏冷/降温/…」), replacing the old trade-review「热度」button. It auto-loads at a **Trade's** entry anchor from USDT+USDC circulating-supply net issuance over 1D / 7D / 30D (DefiLlama) plus Alternative.me Fear & Greed, without API keys or persistence; the supporting numbers are in its hover title. Daily values are UTC 00:00 (08:00 Beijing) and are aligned to the last complete day at or before the entry; the directional tier is 偏热 / 偏冷 / 降温 / 回暖 / 中性, derived from the signs of the 7D and 30D net-issuance percentages. It answers whether stablecoin buying power is expanding, not whether 大饼 is rising.
 _Avoid_: 大饼方向, 全市场净流入, 市场温度
 
 **Market Heat Pool** (热度标的池):
