@@ -1523,3 +1523,25 @@ R1 三浮层右上堆叠(.chart-float-stack);R2 OtherCoinChart 开单K线淡色�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 37: 优化热度选币连续筛图流程
+<!-- trellis-session: v=2 fp=2f8f3f7515aafe14 -->
+
+**Date**: 2026-12-29
+**Task**: 优化热度选币连续筛图流程
+**Branch**: `master`
+
+### Summary
+
+新增热度候选连续看图、冻结队列、下一只、币名复制及资金面展示；补齐测试与规范。TypeScript 通过；全量测试1110通过，既有 bcoin-sync 旧路径断言失败1项。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3f7d35e` | feat(scan): 优化热度选币连续筛图流程 |
+
+### Status
+
+[OK] **Completed**
