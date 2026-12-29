@@ -590,3 +590,25 @@
 ### Next Steps
 
 - 将 feat/visual-agent-efficiency-tuning 快进合并到 master，不推送远程。
+
+
+## Session 26: 交易复盘支持只看开仓点前 K 线
+<!-- trellis-session: v=2 fp=382b68a8a7079878 -->
+
+**Date**: 2026-12-29
+**Task**: 交易复盘支持只看开仓点前 K 线
+**Branch**: `master`
+
+### Summary
+
+给交易复盘主图新增与回溯一致的剪刀视图：严格按 entryTime 截断 K 线、完整时间轴留白、仅保留开仓批次标记、隐藏态禁止 later 翻页，读数与磁吸只认可见前缀；同单切周期保留、换单复位。新增 helper 与 13 个图表/磁吸回归用例，并修复先武装画线工具时磁吸读取旧快照的泄漏。全量 1140 通过，仅既有 level-alert-parity 因缺归档数据失败。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b9db427` | feat(review): 交易复盘支持只看开仓点前 K 线 |
+
+### Status
+
+[OK] **Completed**
