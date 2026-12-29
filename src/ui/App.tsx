@@ -80,6 +80,7 @@ import { firstUnreviewedTrade, reviewProgress } from './review-progress';
 import { TradeMarkerPrimitive } from './trade-marker-primitive';
 import { allTradeChartPoints, tradeChartPoints, type MarkerPoint } from './trade-markers';
 import { createTradeMarkerTooltip, type TradeMarkerTooltip, type TooltipData } from './trade-marker-tooltip';
+import { entryCutoffChartPoints, visibleCandlesBeforeEntry } from './trade-entry-cutoff';
 
 
 
@@ -2133,6 +2134,8 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
   const chartApiRef = useRef<IChartApi | null>(null);
   const candlesRef = useRef<Candlestick[]>([]);
   const renderedCandlesRef = useRef<Candlestick[]>([]);
+  /** Real candles currently drawn (the visible prefix while the entry cutoff is on). */
+  const visibleCandlesRef = useRef<Candlestick[]>([]);
   const loadingRef = useRef<{ earlier: boolean; later: boolean }>({ earlier: false, later: false });
   const lastLoadRangeRef = useRef<{ earlier: VisibleTimeRange | null; later: VisibleTimeRange | null }>({ earlier: null, later: null });
   const pointerRef = useRef<{ inside: boolean; x: number; y: number }>({ inside: false, x: 0, y: 0 });
@@ -2151,6 +2154,13 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
   const [allTrades, setAllTrades] = useState<ReviewedTrade[]>([]);
   const showAllMarkersRef = useRef(false);
   const allTradesRef = useRef<ReviewedTrade[]>([]);
+  // 交易复盘「只看开仓点前」：图表本地 ephemeral 态。以 trade.id 归属，切到
+  // 另一笔单时派生即 false（effect 再把旧归属清掉），不会在换单首帧误隐藏。
+  const [cutoffState, setCutoffState] = useState<{ tradeId: string; enabled: boolean }>({ tradeId: trade.id, enabled: false });
+  const hideAfterEntry = cutoffState.tradeId === trade.id && cutoffState.enabled;
+  const hideAfterEntryRef = useRef(false);
+  hideAfterEntryRef.current = hideAfterEntry;
+  const preserveViewportOnCutoffToggleRef = useRef(false);
   /** Kept in a ref so the crosshair handler (bound once) reads the live trade. */
   const tradeRef = useRef(trade);
   // The drawing layer (10/21) — shared with the free-replay chart and the 选品
@@ -2165,6 +2175,9 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     chartApiRef,
     seriesRef,
     candles: renderedCandlesRef,
+    // 磁吸是画线里唯一会读取 OHLC 数值的路径：隐藏态只允许吸可见前缀。
+    // 几何仍吃完整已加载蜡烛，已有画线不因剪刀消失。
+    snapCandles: visibleCandlesRef,
     toolbarExtra: (
       <>
         <button type="button" title="重置价格刻度" aria-label="重置价格刻度" onClick={resetPriceScale}><RefreshCcw size={16} /></button>
@@ -2174,6 +2187,21 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
         {!showAllMarkers ? (
           <button type="button" className={!markersVisible ? 'selected' : ''} title={markersVisible ? '隐藏开平仓标记' : '显示开平仓标记'} aria-label={markersVisible ? '隐藏开平仓标记' : '显示开平仓标记'} aria-pressed={!markersVisible} onClick={() => setMarkersVisible((current) => !current)}>{markersVisible ? <Eye size={16} /> : <EyeOff size={16} />}</button>
         ) : null}
+        {/* 交易复盘也有常驻选中单，因此剪刀始终可用（不渲染“无焦点”态）。
+            与回溯同款文案/图标/aria；开启后只留开仓点与开仓前 K 线。 */}
+        <button
+          type="button"
+          className={hideAfterEntry ? 'selected' : ''}
+          title={hideAfterEntry ? '查看本单结果' : '隐藏开仓点后的 K 线'}
+          aria-label={hideAfterEntry ? '查看本单结果' : '隐藏开仓点后的 K 线'}
+          aria-pressed={hideAfterEntry}
+          onClick={() => {
+            preserveViewportOnCutoffToggleRef.current = true;
+            setCutoffState({ tradeId: trade.id, enabled: !hideAfterEntry });
+          }}
+        >
+          <Scissors size={16} />
+        </button>
       </>
     ),
   });
@@ -2193,6 +2221,10 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
   useEffect(() => {
     tradeRef.current = trade;
   }, [trade]);
+
+  useEffect(() => {
+    setCutoffState((current) => current.tradeId === trade.id ? current : { tradeId: trade.id, enabled: false });
+  }, [trade.id]);
 
   useEffect(() => {
     markerPrimitiveRef.current?.setShowText(showPointPrices);
@@ -2254,7 +2286,9 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     resetChartPriceScale(chart);
     const refreshOverlay = () => drawings.bumpOverlay();
     const updateActiveCandle = (param: MouseEventParams) => {
-      setActiveCandle(candlestickAtTime(renderedCandlesRef.current, param.time));
+      // 隐藏区的空白时间位没有真实 OHLC；只从当前可见蜡烛读数，避免 hover
+      // 到被隐藏的未来时间时把未来 OHLC 泄漏出来。
+      setActiveCandle(candlestickAtTime(visibleCandlesRef.current, param.time));
       const hit = param.point ? markerPrimitive.findPointAt(param.point.x, param.point.y) : null;
       if (!hit || !param.point) {
         tooltip.hide();
@@ -2288,6 +2322,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     activeKeyRef.current = key;
     candlesRef.current = [];
     renderedCandlesRef.current = [];
+    visibleCandlesRef.current = [];
     setActiveCandle(null);
     loadingRef.current = { earlier: false, later: false };
     lastLoadRangeRef.current = { earlier: null, later: null };
@@ -2311,11 +2346,10 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
         const chart = chartApiRef.current;
         if (!series || !chart) return;
         candlesRef.current = mergeCandles(candles);
-        renderedCandlesRef.current = candlesRef.current;
         const entryRange = entryVisibleRange(trade.entryTime, timeframe);
         latestAnchorRef.current = { time: (entryRange.from + entryRange.to) / 2, ratio: 0.5 };
         suppressAutoLoadRef.current = true;
-        renderCandles(timeframe, candlesRef.current, series, markerPrimitiveRef.current, showAllMarkersRef.current || markersVisibleRef.current, currentMarkerPoints());
+        drawLoadedCandles(series, markerPrimitiveRef.current);
         chart.timeScale().setVisibleRange(entryRange as { from: UTCTimestamp; to: UTCTimestamp });
         window.setTimeout(() => {
           suppressAutoLoadRef.current = false;
@@ -2325,37 +2359,82 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
       .catch((error) => setStatus(error instanceof ServerCandleError ? error.message : 'K 线加载失败'));
   }, [trade.id, timeframe, candleSource]);
 
-  function currentMarkerPoints(): MarkerPoint[] {
+  /** 当前开关下真正可见的真实蜡烛（隐藏态是开仓前的前缀，时间轴仍保留完整）。 */
+  function visibleCandlesForCurrentView(full: Candlestick[] = candlesRef.current): Candlestick[] {
+    if (!hideAfterEntryRef.current) return full;
+    return visibleCandlesBeforeEntry(full, trade.entryTime);
+  }
+
+  function currentMarkerPoints(candles: Candlestick[] = visibleCandlesRef.current): MarkerPoint[] {
+    // 隐藏态只留本单开仓点：平仓/加仓/其他交易（含同一根 K 线内的平仓）
+    // 一律不画，避免从标记泄漏结果。标记显隐由调用方决定，这里不改开关状态。
+    if (hideAfterEntryRef.current) return entryCutoffChartPoints(trade, timeframe, candles);
     if (showAllMarkersRef.current) {
       const sameInstrumentTrades = allTradesRef.current.filter((item) => item.instrument === trade.instrument);
-      return allTradeChartPoints(sameInstrumentTrades, trade.id, timeframe, renderedCandlesRef.current);
+      return allTradeChartPoints(sameInstrumentTrades, trade.id, timeframe, candles);
     }
-    return tradeChartPoints(trade, timeframe, renderedCandlesRef.current);
+    return tradeChartPoints(trade, timeframe, candles);
+  }
+
+  /**
+   * 唯一的渲染出口：把「已加载的完整时间轴」和「当前可见的真实前缀」一起交给
+   * LWC。隐藏态下，未来时间位保留为空白（`chartDataWithWhitespace` 的 extras），
+   * 所以开关不会改变 series 长度/base index；标记与 primitive 只拿可见蜡烛。
+   */
+  function drawLoadedCandles(series: ISeriesApi<'Candlestick'>, primitive: TradeMarkerPrimitive | null, full: Candlestick[] = candlesRef.current) {
+    renderedCandlesRef.current = full;
+    const visible = visibleCandlesForCurrentView(full);
+    visibleCandlesRef.current = visible;
+    const markersShown = showAllMarkersRef.current || markersVisibleRef.current;
+    renderCandles(timeframe, visible, series, primitive, markersShown, currentMarkerPoints(visible), full);
   }
 
   useEffect(() => {
     const series = seriesRef.current;
     const primitive = markerPrimitiveRef.current;
     if (!series || !primitive) return;
-    if (showAllMarkers) {
-      if (!renderedCandlesRef.current.length) return;
-      suppressAutoLoadRef.current = true;
-      renderCandles(timeframe, renderedCandlesRef.current, series, primitive, true, currentMarkerPoints());
-      window.setTimeout(() => {
-        suppressAutoLoadRef.current = false;
-      }, 0);
+    if (!candlesRef.current.length) {
+      visibleCandlesRef.current = [];
+      primitive.setPoints([], []);
       return;
     }
-    if (renderedCandlesRef.current.length) {
-      suppressAutoLoadRef.current = true;
-      renderCandles(timeframe, renderedCandlesRef.current, series, primitive, markersVisible, currentMarkerPoints());
+    suppressAutoLoadRef.current = true;
+    drawLoadedCandles(series, primitive);
+    window.setTimeout(() => {
+      suppressAutoLoadRef.current = false;
+    }, 0);
+  }, [showAllMarkers, markersVisible, trade.id, timeframe, allTrades]);
+
+  // 开/关剪刀：只重绘已经加载的窗口，不重新取数，也不重新锚定。两个方向都
+  // 恢复点击前的时间范围；隐藏态下用完整时间轴留白，LWC 不会改 base index。
+  useEffect(() => {
+    const preserveViewport = preserveViewportOnCutoffToggleRef.current;
+    preserveViewportOnCutoffToggleRef.current = false;
+    const series = seriesRef.current;
+    const chart = chartApiRef.current;
+    if (!series || !chart) return;
+    if (!candlesRef.current.length) {
+      visibleCandlesRef.current = [];
+      setActiveCandle(null);
+      markerPrimitiveRef.current?.setPoints([], []);
+      return;
+    }
+    const viewport = preserveViewport ? captureViewport(chart) : null;
+    if (viewport) suppressAutoLoadRef.current = true;
+    drawLoadedCandles(series, markerPrimitiveRef.current);
+    // 切到隐藏态时清掉旧读数/悬浮卡片，避免残留未来一根的 OHLC 或 tooltip。
+    setActiveCandle(null);
+    markerTooltipRef.current?.hide();
+    if (viewport) {
+      // earlier 去重键是逻辑范围，later 去重键是时间范围（与订阅 handler 一致）。
+      if (viewport.logicalRange) lastLoadRangeRef.current.earlier = viewport.logicalRange;
+      if (viewport.timeRange) lastLoadRangeRef.current.later = { from: Number(viewport.timeRange.from), to: Number(viewport.timeRange.to) };
+      restoreViewportTimeRange(chart, viewport);
       window.setTimeout(() => {
         suppressAutoLoadRef.current = false;
       }, 0);
-    } else {
-      primitive.setPoints(markersVisible ? currentMarkerPoints() : [], renderedCandlesRef.current);
     }
-  }, [showAllMarkers, markersVisible, trade.id, timeframe, allTrades]);
+  }, [hideAfterEntry]);
 
   useEffect(() => {
     const chart = chartApiRef.current;
@@ -2376,7 +2455,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
         lastLoadRangeRef.current.earlier = logicalRange;
         void loadMore('earlier');
       }
-      if (shouldLoadLater(visibleRange, { first, last }, threshold) && !isSameVisibleRange(lastLoadRangeRef.current.later, visibleRange)) {
+      if (!hideAfterEntryRef.current && shouldLoadLater(visibleRange, { first, last }, threshold) && !isSameVisibleRange(lastLoadRangeRef.current.later, visibleRange)) {
         schedulePendingRender();
         lastLoadRangeRef.current.later = visibleRange;
         void loadMore('later');
@@ -2427,9 +2506,8 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     const visible = currentVisibleRange(chart);
     const anchor = latestAnchorRef.current ?? captureNavigationAnchor(chart);
     pendingRenderRef.current = false;
-    renderedCandlesRef.current = candlesRef.current;
     suppressAutoLoadRef.current = true;
-    renderCandles(timeframe, renderedCandlesRef.current, series, markerPrimitiveRef.current, showAllMarkersRef.current || markersVisibleRef.current, currentMarkerPoints());
+    drawLoadedCandles(series, markerPrimitiveRef.current);
     if (visible && anchor) {
       chart.timeScale().setVisibleRange(visibleRangeForAnchor(anchor, visible.to - visible.from) as { from: UTCTimestamp; to: UTCTimestamp });
     }
@@ -2469,6 +2547,8 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
 
   async function loadMore(direction: 'earlier' | 'later') {
     if (loadingRef.current[direction] || !candlesRef.current.length) return;
+    // 隐藏态右墙：更晚的页只会变成空白，发请求既无收益又会重演回溯的请求风暴。
+    if (direction === 'later' && hideAfterEntryRef.current) return;
     loadingRef.current[direction] = true;
     setStatus(direction === 'earlier' ? '加载更早 K 线' : '加载更晚 K 线');
     const anchor = direction === 'earlier' ? candlesRef.current[0].timestamp : candlesRef.current[candlesRef.current.length - 1].timestamp;
@@ -2490,9 +2570,8 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
           if (!series || !chart) return;
           const visible = currentVisibleRange(chart);
           const anchor = latestAnchorRef.current ?? captureNavigationAnchor(chart);
-          renderedCandlesRef.current = candlesRef.current;
           suppressAutoLoadRef.current = true;
-          renderCandles(timeframe, renderedCandlesRef.current, series, markerPrimitiveRef.current, showAllMarkersRef.current || markersVisibleRef.current, currentMarkerPoints());
+          drawLoadedCandles(series, markerPrimitiveRef.current);
           if (visible && anchor) {
             chart.timeScale().setVisibleRange(visibleRangeForAnchor(anchor, visible.to - visible.from) as { from: UTCTimestamp; to: UTCTimestamp });
           }
@@ -2576,13 +2655,27 @@ function pointToScreen(point: ChartPoint, chart: IChartApi, series: ISeriesApi<'
   return x == null || y == null ? null : { x, y };
 }
 
-function renderCandles(timeframe: ReviewTimeframe, candles: Candlestick[], series: ISeriesApi<'Candlestick'>, primitive: TradeMarkerPrimitive | null, markersVisible: boolean, nextPoints: MarkerPoint[]) {
+function renderCandles(
+  timeframe: ReviewTimeframe,
+  candles: Candlestick[],
+  series: ISeriesApi<'Candlestick'>,
+  primitive: TradeMarkerPrimitive | null,
+  markersVisible: boolean,
+  nextPoints: MarkerPoint[],
+  timelineCandles?: Candlestick[],
+) {
   // No time-axis padding for points: a point is only produced when a loaded
   // candlestick already contains its time (`tradeChartPoints` drops the rest),
   // so every point already sits on a real candle. Padding with anything else —
   // e.g. a raw fill timestamp that is not one of the candles' times — inserts
   // an extra slot between two candles and shoves the later one out of place.
-  series.setData(chartDataWithWhitespace(candles));
+  // The entry-cutoff view still renders the FULL loaded timeline as whitespace
+  // so hiding a suffix never changes the series length/base index. The real
+  // candles and the marker primitive both receive only the visible prefix.
+  const hiddenTimeline = timelineCandles && timelineCandles !== candles
+    ? chartDataWithWhitespace(candles, timelineCandles.map((candle) => candle.timestamp), timelineCandles)
+    : chartDataWithWhitespace(candles);
+  series.setData(hiddenTimeline);
   primitive?.setPoints(markersVisible ? nextPoints : [], candles);
 }
 

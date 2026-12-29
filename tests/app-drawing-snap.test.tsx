@@ -285,6 +285,36 @@ describe('App drawing magnet snap in Free Replay', () => {
   });
 });
 
+describe('App drawing magnet snap in Trade Review pre-entry view', () => {
+  beforeEach(() => {
+    chartMock.setData = [];
+    posted.length = 0;
+    vi.stubGlobal('fetch', makeHiddenTradeFetch());
+  });
+
+  it('does not snap a pre-armed tool to a candle hidden by the scissors toggle', async () => {
+    render(<App />);
+
+    const overlay = await drawingOverlay(3);
+    // Arm the tool BEFORE hiding, so its click handler already exists when the
+    // visible prefix swaps. The magnet must read the visible candles at pointer
+    // time, not the full array captured during the toggle render.
+    fireEvent.click(document.querySelectorAll('.drawing-toolbar button')[0]);
+    fireEvent.click(screen.getByRole('button', { name: '隐藏开仓点后的 K 线' }));
+    expect(screen.getByRole('button', { name: '查看本单结果' })).toHaveAttribute('aria-pressed', 'true');
+
+    // x=10 is 10:00:10 inside the now-hidden 10:00 bar; y=86 is raw price 157,
+    // which lies inside the hidden bar's 140–160 range and WOULD snap to one of
+    // its OHLC values under the old render-time snapshot.
+    fireEvent.click(overlay, { clientX: 10, clientY: 86 });
+
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0].kind).toBe('horizontal');
+    expect(posted[0].points[0]).toEqual({ time: FIRST_BAR_SECONDS + 10, price: 157 });
+    expect([HIDDEN_BAR_OHLC.open, HIDDEN_BAR_OHLC.high, HIDDEN_BAR_OHLC.low, HIDDEN_BAR_OHLC.close]).not.toContain(posted[0].points[0].price);
+  });
+});
+
 /** Waits for the chart to exist AND for candlesticks to be applied to the series. */
 async function drawingOverlay(minCandles = 2): Promise<SVGSVGElement> {
   const overlay = await waitFor(() => {
@@ -366,6 +396,38 @@ function makeCandle(time: string, ohlc: { open: number; high: number; low: numbe
     volume: 10,
     ...ohlc,
   };
+}
+
+/** Trade Review fixture with a visible 09:55 bar and hidden 10:00/10:05 bars. */
+function makeHiddenTradeFetch() {
+  return vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('/api/trades')) {
+      return new Response(JSON.stringify({
+        trades: [makeTrade()],
+        instruments: ['BTCUSDT'],
+        tags: [],
+      }));
+    }
+    if (url.startsWith('/api/drawings')) {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as PostedDrawing;
+        posted.push(body);
+        return new Response(JSON.stringify({ id: 'saved-1', ...body, createdAt: '2024-05-21T00:00:00.000Z', updatedAt: '2024-05-21T00:00:00.000Z' }));
+      }
+      return new Response(JSON.stringify({ drawings: [] }));
+    }
+    if (url.startsWith('/api/candles')) {
+      return new Response(JSON.stringify({
+        candles: [
+          makeCandle('2024-05-21T09:55:00+08:00', FIRST_BAR_OHLC),
+          makeCandle('2024-05-21T10:00:00+08:00', HIDDEN_BAR_OHLC),
+          makeCandle('2024-05-21T10:05:00+08:00', { open: 189, high: 196, low: 178, close: 193 }),
+        ],
+      }));
+    }
+    return new Response(JSON.stringify({}));
+  });
 }
 
 /** Free Replay fixture: the initial window already carries the 10:05 candlestick, but the cursor sits at 10:00. */

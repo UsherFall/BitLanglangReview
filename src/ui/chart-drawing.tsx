@@ -154,17 +154,21 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
   const [overlayVersion, setOverlayVersion] = useState(0);
   const [magnetMode, setMagnetMode] = useState<MagnetMode>('weak');
 
-  // The magnet reads the CURRENT candles, so the options object is built on
-  // every render (the chart re-renders when its candles change).
-  const drawingSnap: DrawingSnapOptions = {
-    candles: readCandles(options.snapCandles ?? options.candles),
-    timeframe,
-    mode: magnetMode,
-  };
-
   /** The candles as an array, whether the caller passed an array or a ref. */
   function readCandles(input: Candlestick[] | React.RefObject<Candlestick[]>): Candlestick[] {
     return Array.isArray(input) ? input : (input.current ?? []);
+  }
+
+  // Build the magnet view at POINTER time, never at render time. Trade Review
+  // swaps its visible-prefix ref inside a post-render effect; a snap array
+  // captured during render would keep the pre-toggle (future-bearing) candles
+  // until some unrelated state change forced another render.
+  function currentDrawingSnap(): DrawingSnapOptions {
+    return {
+      candles: readCandles(options.snapCandles ?? options.candles),
+      timeframe,
+      mode: magnetMode,
+    };
   }
 
   // Load the instrument's drawings. VISIBILITY is instrument-level WITHIN THE
@@ -316,7 +320,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
       setSelectedDrawingId('');
       return;
     }
-    const point = pointFromMouse(event, chartApiRef.current, seriesRef.current, overlayRef.current, drawingSnap);
+    const point = pointFromMouse(event, chartApiRef.current, seriesRef.current, overlayRef.current, currentDrawingSnap());
     if (!point) return;
     if (drawingTool === 'horizontal') {
       void saveDrawing({ tradeId, instrument, board, timeframe, kind: 'horizontal', points: [point], ...referenceBar() });
@@ -361,7 +365,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
       return;
     }
     const drag = dragRef.current;
-    const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, drawingSnap);
+    const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, currentDrawingSnap());
     const rawPoint = drag?.drawing.kind === 'brush' ? brushPointFromPointer(event) : pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
     if (!snappedPoint || !rawPoint) return;
     if (!drag) {
@@ -395,7 +399,7 @@ export function useChartDrawings(options: ChartDrawingsOptions): ChartDrawings {
     }
     const drag = dragRef.current;
     if (!drag) return;
-    const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, drawingSnap);
+    const snappedPoint = pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, currentDrawingSnap());
     const rawPoint = drag.drawing.kind === 'brush' ? brushPointFromPointer(event) : pointFromPointer(event, chartApiRef.current, seriesRef.current, overlayRef.current, null);
     dragRef.current = null;
     overlayRef.current?.releasePointerCapture(event.pointerId);
