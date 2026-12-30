@@ -10,7 +10,7 @@ Guidance for `src/server`, the local Vite middleware and persistence layer.
 | [Persistence And Imports](./persistence-and-imports.md) | Changing SQLite stores or Source Workbook import |
 | [Visual Analysis](./visual-analysis.md) | Changing the isolated visual Agent, fixed 5-item run worker pool, progress metrics, or performance replay |
 | [Market Data](./market-data.md) | Changing OKX instruments, candlestick fetching, or cache behavior |
-| [Instrument Scan](./coin-scan.md) | Adding or changing the 选品 scan endpoint, service, or shrink algorithm |
+| [Instrument Scan](./coin-scan.md) | Adding or changing the 选品 scan endpoint, heat snapshot, or box-braces API |
 | [Market Heat](./market-heat.md) | Adding or changing the 市场热度 endpoint, service, or tier rules |
 | [Capital Flow](./capital-flow.md) | Adding or changing the 交易复盘 资金面 title-row badge, provider feeds, or 7D/30D tier rules |
 

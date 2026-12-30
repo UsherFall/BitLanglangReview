@@ -12,7 +12,7 @@ Common paths in this app:
 - Review Editor draft -> `POST /api/reviews` -> `ReviewStore.saveReview` -> `TradeReview` -> local queue update -> Review Progress.
 - Chart navigation -> visible range threshold -> `/api/candles` -> `CandlestickService` -> `CandlestickStore` -> merged candles -> chart `setData` -> navigation anchor restoration.
 - Free Replay start input -> exact `progressTime` -> no-future display cursor -> `/api/candles` -> hidden future candles -> reveal/rewind progress helpers.
-- Drawing overlay pointer event -> `SaveChartDrawingInput` (with `board`) -> `/api/drawings` (board required) -> `DrawingStore` -> board-scoped, canonical-instrument redraw. Boards: `scan` (选品抽屉, feeds 距线) vs `review` (复盘/回溯图) — 10/26.
+- Drawing overlay pointer event -> `SaveChartDrawingInput` (with `board`) -> `/api/drawings` (board required) -> `DrawingStore` -> board-scoped, canonical-instrument redraw. Boards: `scan` (选品 heat-review 抽屉, annotation only since 12/30) vs `review` (复盘/回溯图) — 10/26.
 
 ## Boundary Questions
 

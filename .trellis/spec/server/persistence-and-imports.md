@@ -71,22 +71,23 @@ create table if not exists bitget_positions (
 
 ## Scan Snapshots
 
-`src/server/scan-snapshot-store.ts` (12/28) persists the latest successful Instrument Scan result per method in its own `scan_snapshots` table on `data/review.sqlite` (own handle, WAL). It creates/reads/writes only this table; review, drawing, replay, candle-cache, Bitget and visual-analysis tables are untouched.
+`src/server/scan-snapshot-store.ts` (12/28; heat-only 12/30) persists the latest successful **heat** Instrument Scan result in its own `scan_snapshots` table on `data/review.sqlite` (own handle, WAL). It creates/reads/writes only this table; review, drawing, replay, candle-cache, Bitget and visual-analysis tables are untouched.
 
 ```sql
 create table if not exists scan_snapshots (
-  method text primary key check (method in ('shrink', 'watch', 'heat')),
+  method text primary key check (method = 'heat'),
   version integer not null,
   saved_at text not null,
   snapshot_json text not null
 );
 ```
 
-- `save(snapshot)` runs `isScanSnapshot` first and throws on an invalid snapshot before writing, so an invalid candidate cannot overwrite the previous row. Valid snapshots upsert on `method` (`ON CONFLICT(method) DO UPDATE`), which gives exactly one latest row per method. The full `ScanSnapshot` JSON is stored in `snapshot_json`; `version` and `saved_at` are mirrored as columns.
-- `list()` reads rows independently: it skips a row whose column `version` is not current, whose JSON fails to parse, that fails `isScanSnapshot`, or whose embedded `method` differs from the primary-key `method`; the other methods still return. Reads never delete bad rows — the next successful scan for that method overwrites them. A database open/query error propagates (the route turns it into a readable 500).
+- **Migration from the old three-method table (constructor, idempotent).** The constructor reads the `scan_snapshots` SQL from `sqlite_master`. If the table exists and its CHECK still allows `shrink` / `watch`, it runs **one transaction**: create `scan_snapshots_next` with the heat-only schema above → `insert into scan_snapshots_next (method, version, saved_at, snapshot_json) select method, version, saved_at, snapshot_json from scan_snapshots where method = 'heat'` → `drop table scan_snapshots` → `alter table scan_snapshots_next rename to scan_snapshots`. **Only heat rows survive; legacy shrink/watch rows are deleted by the migration.** Rows are copied by `method` without parsing `snapshot_json` (a corrupt heat row can be carried over and is then skipped by `list()`). The migration is atomic: any failure rolls back and throws; it does not silently destroy data. Running the constructor on an already heat-only table does not rebuild it. New databases create the heat-only table directly.
+- `save(snapshot)` runs `isScanSnapshot` first and throws on an invalid snapshot before writing, so an invalid candidate cannot overwrite the previous row. Valid **heat** snapshots upsert on `method` (`ON CONFLICT(method) DO UPDATE`), which gives exactly one latest row. The full `ScanSnapshot` JSON is stored in `snapshot_json`; `version` and `saved_at` are mirrored as columns.
+- `list()` reads rows independently: it skips a row whose `method !== 'heat'`, whose column `version` is not current, whose JSON fails to parse, that fails `isScanSnapshot`, or whose embedded `method` differs from the primary-key `method`; valid heat still returns. Reads never delete bad rows — the next successful heat scan overwrites them. A database open/query error propagates (the route turns it into a readable 500).
 - `close()` is idempotent. The constructor creates the parent directory unless `filename === ':memory:'`. `app-plugin.ts` injects the store into `registerScanRoutes` as `scanSnapshots` and closes it on shutdown.
-- `SCAN_SNAPSHOT_VERSION` (`src/domain/scan-snapshot.ts`) is the payload version boundary: a future incompatible payload bumps it and old rows are ignored on read; the table also stores the version per row. Rows stay opaque JSON to the store — the same domain guard validates writes and reads, and the UI uses it for hydration.
-- The store keeps no in-process cache, so snapshots survive a server restart. `tests/scan-snapshot-store.test.ts` covers WAL/own-table isolation, round-trip after reopening, per-method overwrite, bad-JSON / wrong-version / method-mismatch skipping without deleting, invalid-save refusal and DB failure propagation. `tests/scan-routes.test.ts` covers the SQLite-backed route round trip.
+- `SCAN_SNAPSHOT_VERSION` (`src/domain/scan-snapshot.ts`) is the payload version boundary: a future incompatible payload bumps it and old rows are ignored on read; the table also stores the version per row. Rows stay opaque JSON to the store — the same domain guard validates writes and reads, and the UI uses it for hydration. `SCAN_SNAPSHOT_METHODS = ['heat']`.
+- The store keeps no in-process cache, so snapshots survive a server restart. `tests/scan-snapshot-store.test.ts` covers WAL/own-table isolation, **heat** round-trip after reopening, upsert, bad-JSON / wrong-version / method-mismatch skipping without deleting, invalid-save refusal, DB failure propagation, and the old three-method → heat-only migration (only the heat row remains; the new schema's CHECK allows only heat; reopening is idempotent). `tests/scan-routes.test.ts` covers the SQLite-backed route round trip.
 
 ## Visual Analysis Store
 

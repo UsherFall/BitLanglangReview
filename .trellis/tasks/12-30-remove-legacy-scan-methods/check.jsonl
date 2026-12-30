@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/server/coin-scan.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/server/api-plugin.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/server/persistence-and-imports.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/server/market-heat.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "质量检查：按规范核对删除后的契约一致性"}
+{"file": ".trellis/spec/domain/trade-and-review-model.md", "reason": "质量检查：按规范核对删除后的契约一致性"}

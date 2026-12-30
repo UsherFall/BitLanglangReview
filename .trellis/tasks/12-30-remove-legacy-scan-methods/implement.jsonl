@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/server/coin-scan.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/server/api-plugin.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/server/persistence-and-imports.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/server/market-heat.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
+{"file": ".trellis/spec/domain/trade-and-review-model.md", "reason": "选品删除 shrink/watch 后需同步的契约与规范"}
