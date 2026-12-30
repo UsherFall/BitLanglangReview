@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ScanResponse } from '../src/domain/coin-scan';
-import { isScanSnapshot, type ScanSnapshots } from '../src/domain/scan-snapshot';
-import { defaultScanParams } from '../src/domain/scan-scope';
+import type { HeatScanPayload } from '../src/domain/market-heat';
+import { isScanSnapshot, type ScanSnapshot, type ScanSnapshots } from '../src/domain/scan-snapshot';
+import * as scanView from '../src/ui/scan-snapshot-view';
 import {
+  SCAN_SCOPE_LABELS,
+  SCAN_SOURCE_LABELS,
+  SNAPSHOT_LOAD_WARNING,
+  SNAPSHOT_PARTIAL_WARNING,
   anchorScanLabel,
   buildScanSnapshot,
   collectScanWarnings,
   formFromSnapshot,
   hydrateScanWorkspace,
   localDateTimeLabel,
-  selectInitialMethod,
   snapshotContextLabel,
   toLocalDateTimeInput,
 } from '../src/ui/scan-snapshot-view';
@@ -18,9 +21,6 @@ import {
   SNAPSHOT_SAVED_AT,
   SNAPSHOT_SCANNED_AT,
   makeHeatSnapshot,
-  makeScanRow,
-  makeShrinkSnapshot,
-  makeWatchSnapshot,
 } from './scan-snapshot-fixtures';
 
 /** A local-time anchor, so the formatted wall-clock text is timezone independent. */
@@ -30,6 +30,21 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+/** Raw legacy rows that can still show up in an old snapshots map. */
+function legacyEntry(method: 'shrink' | 'watch') {
+  return {
+    version: 1,
+    method,
+    scope: 'crypto',
+    source: 'bitget',
+    anchor: SNAPSHOT_ANCHOR,
+    anchorExplicit: false,
+    scannedAt: SNAPSHOT_SCANNED_AT,
+    savedAt: SNAPSHOT_SAVED_AT,
+    data: { scanned: [], params: { method, source: 'bitget', anchor: SNAPSHOT_ANCHOR } },
+  };
+}
 
 describe('scan snapshot time labels', () => {
   it('formats an epoch as local YYYY-MM-DD HH:mm and as a datetime-local input value', () => {
@@ -56,7 +71,7 @@ describe('scan snapshot time labels', () => {
   });
 
   it('builds the context from scannedAt + source + anchor label (old snapshot is not "now")', () => {
-    const snapshot = makeShrinkSnapshot({
+    const snapshot = makeHeatSnapshot({
       anchor: new Date(2026, 11, 28, 11, 0, 0).getTime(),
       anchorExplicit: true,
       source: 'okx',
@@ -71,7 +86,7 @@ describe('scan snapshot time labels', () => {
   });
 
   it('uses 扫描时点 for a realtime snapshot and the source display label', () => {
-    const snapshot = makeWatchSnapshot({
+    const snapshot = makeHeatSnapshot({
       anchor: new Date(2026, 11, 28, 11, 0, 0).getTime(),
       anchorExplicit: false,
       source: 'binance',
@@ -79,282 +94,269 @@ describe('scan snapshot time labels', () => {
     });
     expect(snapshotContextLabel(snapshot)).toBe('扫描于 2026-12-28 11:00 · 币安 · 扫描时点 2026-12-28 11:00');
   });
+
+  it('keeps the shared scope / source display labels', () => {
+    expect(SCAN_SCOPE_LABELS).toEqual({ crypto: '加密', equity: '股票' });
+    expect(SCAN_SOURCE_LABELS).toEqual({ binance: '币安', okx: 'OKX', bitget: 'Bitget' });
+    expect(SNAPSHOT_LOAD_WARNING).toBeTruthy();
+    expect(SNAPSHOT_PARTIAL_WARNING).toBeTruthy();
+  });
 });
 
-describe('formFromSnapshot', () => {
-  it('restores the shrink cap, volume floor and explicit anchor input', () => {
-    const snapshot = makeShrinkSnapshot({
+describe('removed multi-method helpers', () => {
+  it('no longer exports the method selector / per-method snapshot / storage-key helpers', () => {
+    expect('selectInitialMethod' in scanView).toBe(false);
+    expect('snapshotForMethod' in scanView).toBe(false);
+    expect('SCAN_ACTIVE_METHOD_STORAGE_KEY' in scanView).toBe(false);
+  });
+});
+
+describe('formFromSnapshot (heat-only)', () => {
+  it('restores the equity scope and explicit anchor input from a heat snapshot', () => {
+    const snapshot = makeHeatSnapshot({
       anchor: LOCAL_ANCHOR,
       anchorExplicit: true,
       source: 'okx',
       scope: 'equity',
-      topN: 300,
-      minQuoteVolume24h: 123456,
     });
-    expect(formFromSnapshot(snapshot)).toEqual({
+    const form = formFromSnapshot(snapshot);
+    expect(form).toEqual({
       scope: 'equity',
       source: 'okx',
-      method: 'shrink',
-      topN: '300',
-      minQuoteVolume24h: '123456',
+      anchorInput: '2026-12-28T09:05',
+    });
+    // No method / topN / minQuoteVolume24h form fields remain.
+    expect(Object.keys(form).sort()).toEqual(['anchorInput', 'scope', 'source']);
+  });
+
+  it('restores the crypto scope and leaves a realtime anchor input empty', () => {
+    const snapshot = makeHeatSnapshot({
+      anchor: LOCAL_ANCHOR,
+      anchorExplicit: false,
+      source: 'bitget',
+      scope: 'crypto',
+    });
+    expect(formFromSnapshot(snapshot)).toEqual({
+      scope: 'crypto',
+      source: 'bitget',
+      anchorInput: '',
+    });
+  });
+
+  it('keeps a crypto-scope explicit anchor as a datetime-local value', () => {
+    const snapshot = makeHeatSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: true, scope: 'crypto' });
+    expect(formFromSnapshot(snapshot)).toEqual({
+      scope: 'crypto',
+      source: 'bitget',
       anchorInput: '2026-12-28T09:05',
     });
   });
-
-  it('keeps an uncapped shrink cap empty (= whole pool) and a realtime anchor input empty', () => {
-    const snapshot = makeShrinkSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: false });
-    const form = formFromSnapshot(snapshot);
-    expect(form.topN).toBe('');
-    expect(form.minQuoteVolume24h).toBe(String(defaultScanParams('bitget', 'crypto').minQuoteVolume24h));
-    expect(form.anchorInput).toBe('');
-  });
-
-  it('uses the defaults for the snapshot source × scope on watch and heat (no visible param inputs)', () => {
-    const watch = makeWatchSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: true, source: 'binance', scope: 'equity' });
-    const watchForm = formFromSnapshot(watch);
-    expect(watchForm.method).toBe('watch');
-    expect(watchForm.scope).toBe('equity');
-    expect(watchForm.source).toBe('binance');
-    expect(watchForm.topN).toBe('');
-    expect(watchForm.minQuoteVolume24h).toBe(String(defaultScanParams('binance', 'equity').minQuoteVolume24h));
-    expect(watchForm.anchorInput).toBe('2026-12-28T09:05');
-
-    const heat = makeHeatSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: false, source: 'okx' });
-    const heatForm = formFromSnapshot(heat);
-    expect(heatForm.method).toBe('heat');
-    expect(heatForm.scope).toBe('crypto');
-    expect(heatForm.source).toBe('okx');
-    expect(heatForm.minQuoteVolume24h).toBe(String(defaultScanParams('okx', 'crypto').minQuoteVolume24h));
-    expect(heatForm.anchorInput).toBe('');
-  });
-
-  it('normalizes an out-of-contract equity heat snapshot to the crypto scope', () => {
-    const heat = makeHeatSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: false, scope: 'equity' });
-    expect(heat.scope).toBe('crypto'); // fixture forces crypto for heat
-    const forced = { ...heat, scope: 'equity' as const };
-    expect(formFromSnapshot(forced).scope).toBe('crypto');
-    expect(formFromSnapshot(forced).minQuoteVolume24h).toBe(String(defaultScanParams('bitget', 'crypto').minQuoteVolume24h));
-  });
 });
 
-describe('selectInitialMethod', () => {
-  it('prefers a valid stored method over the newest snapshot', () => {
-    const snapshots: ScanSnapshots = {
-      shrink: makeShrinkSnapshot({ savedAt: '2026-12-28T01:00:00.000Z' }),
-      watch: makeWatchSnapshot({ savedAt: '2026-12-28T02:00:00.000Z' }),
-    };
-    expect(selectInitialMethod('shrink', snapshots)).toBe('shrink');
-    expect(selectInitialMethod('watch', snapshots)).toBe('watch');
-  });
-
-  it('picks the newest savedAt snapshot when nothing valid is stored', () => {
-    const snapshots: ScanSnapshots = {
-      shrink: makeShrinkSnapshot({ savedAt: '2026-12-28T01:00:00.000Z' }),
-      watch: makeWatchSnapshot({ savedAt: '2026-12-28T03:00:00.000Z' }),
-      heat: makeHeatSnapshot({ savedAt: '2026-12-28T02:00:00.000Z' }),
-    };
-    expect(selectInitialMethod(null, snapshots)).toBe('watch');
-    expect(selectInitialMethod('box', snapshots)).toBe('watch');
-    expect(selectInitialMethod('garbage', snapshots)).toBe('watch');
-  });
-
-  it('falls back to shrink when there are no snapshots or the stored value is invalid', () => {
-    expect(selectInitialMethod(null, {})).toBe('shrink');
-    expect(selectInitialMethod('nope', {})).toBe('shrink');
-  });
-
-  it('does not select an out-of-contract equity heat snapshot by recency', () => {
-    const snapshots: ScanSnapshots = {
-      shrink: makeShrinkSnapshot({ savedAt: '2026-12-28T01:00:00.000Z' }),
-      heat: { ...makeHeatSnapshot({ savedAt: '2026-12-28T04:00:00.000Z' }), scope: 'equity' },
-    };
-    expect(selectInitialMethod(null, snapshots)).toBe('shrink');
-  });
-});
-
-describe('hydrateScanWorkspace', () => {
-  it('restores the chosen snapshot entirely and ignores the live config source', () => {
-    const watch = makeWatchSnapshot({
+describe('hydrateScanWorkspace (heat-only)', () => {
+  it('restores the heat snapshot entirely (scope equity included) and ignores the live config source', () => {
+    const snapshot = makeHeatSnapshot({
       anchor: LOCAL_ANCHOR,
       anchorExplicit: true,
       source: 'okx',
       scope: 'equity',
-      savedAt: '2026-12-28T02:00:00.000Z',
     });
-    const hydrated = hydrateScanWorkspace({
-      snapshots: { shrink: makeShrinkSnapshot({ savedAt: '2026-12-28T01:00:00.000Z' }), watch },
-      storedMethod: 'watch',
-      configSource: 'binance',
+    const hydrated = hydrateScanWorkspace({ snapshots: { heat: snapshot }, configSource: 'binance' });
+    expect(hydrated).toEqual({
+      scope: 'equity',
+      source: 'okx',
+      anchorInput: '2026-12-28T09:05',
+      result: snapshot,
     });
-    expect(hydrated.method).toBe('watch');
-    expect(hydrated.scope).toBe('equity');
-    expect(hydrated.source).toBe('okx');
-    expect(hydrated.result).toBe(watch);
-    expect(hydrated.anchorInput).toBe('2026-12-28T09:05');
-    expect(hydrated.minQuoteVolume24h).toBe(String(defaultScanParams('okx', 'equity').minQuoteVolume24h));
+    expect(hydrated.result).toBe(snapshot);
   });
 
-  it('uses the config default source + default params when the initial method has no snapshot', () => {
-    const hydrated = hydrateScanWorkspace({
-      snapshots: { watch: makeWatchSnapshot({ savedAt: '2026-12-28T02:00:00.000Z' }) },
-      storedMethod: 'shrink',
-      configSource: 'okx',
-    });
+  it('restores a realtime heat snapshot with an empty anchor input', () => {
+    const snapshot = makeHeatSnapshot({ anchor: SNAPSHOT_ANCHOR, anchorExplicit: false, scope: 'crypto' });
+    const hydrated = hydrateScanWorkspace({ snapshots: { heat: snapshot }, configSource: 'binance' });
     expect(hydrated).toEqual({
-      method: 'shrink',
+      scope: 'crypto',
+      source: 'bitget',
+      anchorInput: '',
+      result: snapshot,
+    });
+  });
+
+  it('uses the config source + crypto defaults when there is no heat snapshot', () => {
+    const hydrated = hydrateScanWorkspace({ snapshots: {}, configSource: 'okx' });
+    expect(hydrated).toEqual({
       scope: 'crypto',
       source: 'okx',
-      topN: '',
-      minQuoteVolume24h: String(defaultScanParams('okx', 'crypto').minQuoteVolume24h),
       anchorInput: '',
       result: null,
     });
   });
 
-  it('falls back to the shared default source (and shrink) when there is nothing stored', () => {
-    const hydrated = hydrateScanWorkspace({ snapshots: {}, storedMethod: null });
-    expect(hydrated.method).toBe('shrink');
-    expect(hydrated.scope).toBe('crypto');
-    expect(hydrated.source).toBe('bitget');
-    expect(hydrated.topN).toBe('');
-    expect(hydrated.minQuoteVolume24h).toBe(String(defaultScanParams('bitget', 'crypto').minQuoteVolume24h));
-    expect(hydrated.result).toBeNull();
+  it('falls back to the shared default source when configSource is missing/invalid', () => {
+    for (const configSource of [undefined, null, '', 'not-a-source', 42]) {
+      expect(hydrateScanWorkspace({ snapshots: {}, configSource })).toEqual({
+        scope: 'crypto',
+        source: 'bitget',
+        anchorInput: '',
+        result: null,
+      });
+    }
   });
 
-  it('initializes a stored heat method with crypto scope even without a heat snapshot', () => {
-    const hydrated = hydrateScanWorkspace({ snapshots: {}, storedMethod: 'heat', configSource: 'okx' });
-    expect(hydrated.method).toBe('heat');
-    expect(hydrated.scope).toBe('crypto');
+  it('ignores legacy shrink/watch entries and restores only the heat snapshot when both are present', () => {
+    const heat = makeHeatSnapshot({ scope: 'equity', source: 'okx' });
+    const snapshots = { shrink: legacyEntry('shrink'), watch: legacyEntry('watch'), heat } as unknown as ScanSnapshots;
+    const hydrated = hydrateScanWorkspace({ snapshots, configSource: 'binance' });
+    expect(hydrated.result).toBe(heat);
+    expect(hydrated.scope).toBe('equity');
     expect(hydrated.source).toBe('okx');
-    expect(hydrated.anchorInput).toBe('');
-    expect(hydrated.result).toBeNull();
   });
 
-  it('ignores an equity-scoped heat snapshot and returns the empty heat state', () => {
-    const badHeat = { ...makeHeatSnapshot({ savedAt: '2026-12-28T04:00:00.000Z' }), scope: 'equity' as const };
-    const hydrated = hydrateScanWorkspace({ snapshots: { heat: badHeat }, storedMethod: 'heat', configSource: 'okx' });
-    expect(hydrated.method).toBe('heat');
-    expect(hydrated.scope).toBe('crypto');
-    expect(hydrated.result).toBeNull();
-    expect(hydrated.source).toBe('okx');
+  it('returns the empty form when only legacy shrink/watch entries are present', () => {
+    const snapshots = { shrink: legacyEntry('shrink'), watch: legacyEntry('watch') } as unknown as ScanSnapshots;
+    expect(hydrateScanWorkspace({ snapshots, configSource: 'okx' })).toEqual({
+      scope: 'crypto',
+      source: 'okx',
+      anchorInput: '',
+      result: null,
+    });
   });
 });
 
-describe('buildScanSnapshot', () => {
-  const shrinkContext = {
-    method: 'shrink' as const,
-    scope: 'crypto' as const,
-    source: 'bitget' as const,
-    anchor: null,
-  };
+describe('buildScanSnapshot (heat-only)', () => {
+  it('takes scope from the context and lets the response echoes win for source/anchor/scannedAt', () => {
+    const echoAnchor = new Date(2026, 11, 28, 10, 30, 0).getTime();
+    const echoScannedAt = new Date(2026, 11, 28, 11, 0, 30).toISOString();
+    const payload = makeHeatSnapshot({
+      anchor: echoAnchor,
+      anchorExplicit: false,
+      source: 'binance',
+      scannedAt: echoScannedAt,
+    }).data;
 
-  it('builds a guard-valid shrink snapshot from the response (realtime anchor)', () => {
-    const response = makeShrinkSnapshot({ topN: 300, minQuoteVolume24h: 500000 }).data;
-    const snapshot = buildScanSnapshot(shrinkContext, response, SNAPSHOT_SAVED_AT);
+    const snapshot = buildScanSnapshot(
+      { scope: 'equity', source: 'okx', anchor: LOCAL_ANCHOR },
+      payload,
+      SNAPSHOT_SAVED_AT,
+    );
+
     expect(isScanSnapshot(snapshot)).toBe(true);
     expect(snapshot).toMatchObject({
       version: 1,
-      method: 'shrink',
+      method: 'heat',
+      scope: 'equity', // context, never hard-coded crypto
+      source: 'binance', // response echo wins over the request source
+      anchor: echoAnchor, // response echo wins over the requested anchor
+      anchorExplicit: true, // the request did carry an explicit anchor
+      scannedAt: echoScannedAt,
+      savedAt: SNAPSHOT_SAVED_AT,
+    });
+    expect(snapshot.data).toEqual(payload);
+  });
+
+  it('builds a crypto-scope realtime snapshot from a full payload', () => {
+    const payload = makeHeatSnapshot({
+      anchor: LOCAL_ANCHOR,
+      anchorExplicit: false,
+      source: 'okx',
+      scannedAt: SNAPSHOT_SCANNED_AT,
+    }).data;
+    const snapshot = buildScanSnapshot(
+      { scope: 'crypto', source: 'bitget', anchor: null },
+      payload,
+      SNAPSHOT_SAVED_AT,
+    );
+
+    expect(isScanSnapshot(snapshot)).toBe(true);
+    expect(snapshot).toMatchObject({
+      version: 1,
+      method: 'heat',
       scope: 'crypto',
-      source: 'bitget',
-      anchor: SNAPSHOT_ANCHOR,
+      source: 'okx',
+      anchor: LOCAL_ANCHOR,
       anchorExplicit: false,
       scannedAt: SNAPSHOT_SCANNED_AT,
       savedAt: SNAPSHOT_SAVED_AT,
     });
-    expect(snapshot.data).toEqual(response);
-    if (snapshot.method !== 'shrink') throw new Error('expected a shrink snapshot');
-    expect(snapshot.data.params).toMatchObject({ topN: 300, minQuoteVolume24h: 500000, anchor: SNAPSHOT_ANCHOR });
+    expect(snapshot.data).toEqual(payload);
   });
 
-  it('marks an explicit anchor and keeps the response echo authoritative', () => {
-    const anchor = LOCAL_ANCHOR;
-    const response = makeShrinkSnapshot({ anchor, anchorExplicit: true, source: 'okx', scope: 'equity' }).data;
-    const snapshot = buildScanSnapshot(
-      { method: 'shrink', scope: 'crypto', source: 'bitget', anchor },
-      response,
-      SNAPSHOT_SAVED_AT,
-    );
-    expect(isScanSnapshot(snapshot)).toBe(true);
-    expect(snapshot.anchorExplicit).toBe(true);
-    expect(snapshot.anchor).toBe(anchor);
-    // The response's resolved source/scope win over the request echo.
-    expect(snapshot.source).toBe('okx');
-    expect(snapshot.scope).toBe('equity');
-  });
-
-  it('builds watch and heat snapshots (heat is always crypto, scannedAt comes from the payload)', () => {
-    const watchResponse = makeWatchSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: true, source: 'okx', scope: 'equity' }).data;
-    const watch = buildScanSnapshot(
-      { method: 'watch', scope: 'equity', source: 'okx', anchor: LOCAL_ANCHOR },
-      watchResponse,
-      SNAPSHOT_SAVED_AT,
-    );
-    expect(isScanSnapshot(watch)).toBe(true);
-    expect(watch).toMatchObject({ method: 'watch', scope: 'equity', source: 'okx', anchor: LOCAL_ANCHOR, anchorExplicit: true });
-    if (watch.method !== 'watch') throw new Error('expected a watch snapshot');
-    expect(watch.data.params).toEqual({ method: 'watch', source: 'okx', anchor: LOCAL_ANCHOR });
-
-    const heatResponse = makeHeatSnapshot({ anchor: LOCAL_ANCHOR, anchorExplicit: false, source: 'binance' }).data;
-    const heat = buildScanSnapshot(
-      { method: 'heat', scope: 'crypto', source: 'binance', anchor: null },
-      heatResponse,
-      SNAPSHOT_SAVED_AT,
-    );
-    expect(isScanSnapshot(heat)).toBe(true);
-    expect(heat).toMatchObject({
-      method: 'heat',
-      scope: 'crypto',
-      source: 'binance',
-      anchor: LOCAL_ANCHOR,
-      anchorExplicit: false,
-      scannedAt: SNAPSHOT_SCANNED_AT,
-    });
-    expect(heat.data).toEqual(heatResponse);
-  });
-
-  it('strips transient snapshotWarning from the snapshot while keeping result warnings in data', () => {
-    const base = makeShrinkSnapshot().data;
-    const response: ScanResponse = {
-      ...base,
-      warnings: ['限频退避 1 次'],
-      snapshotWarning: '本次结果未能保存，刷新后可能只看到上次结果',
-    };
-    const snapshot = buildScanSnapshot(shrinkContext, response, SNAPSHOT_SAVED_AT);
-    expect(isScanSnapshot(snapshot)).toBe(true);
-    expect('snapshotWarning' in snapshot.data).toBe(false);
-    expect(snapshot.data.warnings).toEqual(['限频退避 1 次']);
-  });
-
-  it('fills echo fields from the request when a minimal response omits them (still a valid snapshot)', () => {
+  it('fills missing echo fields from the request context and savedAt', () => {
     const minimal = {
-      scanned: [makeScanRow()],
-      qualifiedCount: 1,
-      params: { method: 'shrink' },
-      scannedAt: SNAPSHOT_SCANNED_AT,
-    } as unknown as ScanResponse;
-    const snapshot = buildScanSnapshot(
-      { method: 'shrink', scope: 'equity', source: 'okx', anchor: LOCAL_ANCHOR, topN: 42, minQuoteVolume24h: 777 },
-      minimal,
-      SNAPSHOT_SAVED_AT,
-    );
-    expect(isScanSnapshot(snapshot)).toBe(true);
-    expect(snapshot).toMatchObject({
+      tier: 'neutral',
+      stats: {
+        poolSize: 0,
+        coveredCount: 0,
+        medianChangePct: 0,
+        upCount: 0,
+        downCount: 0,
+        volatileCount: 0,
+      },
+      topGainers: [],
+      topLosers: [],
+      activityCandidates: [],
+      activityPoolSize: 0,
+      reviewCoin: null,
+      skipped: { closedCount: 0, noDataCount: 0, unmappedReviewInstrument: false },
+      warnings: [],
+    } as unknown as HeatScanPayload;
+
+    const realtime = buildScanSnapshot({ scope: 'equity', source: 'okx', anchor: null }, minimal, SNAPSHOT_SAVED_AT);
+    expect(isScanSnapshot(realtime)).toBe(true);
+    expect(realtime).toMatchObject({
+      method: 'heat',
+      scope: 'equity',
+      source: 'okx',
+      anchor: Date.parse(SNAPSHOT_SAVED_AT),
+      anchorExplicit: false,
+      scannedAt: SNAPSHOT_SAVED_AT,
+      savedAt: SNAPSHOT_SAVED_AT,
+    });
+
+    const anchored = buildScanSnapshot({ scope: 'equity', source: 'okx', anchor: LOCAL_ANCHOR }, minimal, SNAPSHOT_SAVED_AT);
+    expect(isScanSnapshot(anchored)).toBe(true);
+    expect(anchored).toMatchObject({
       scope: 'equity',
       source: 'okx',
       anchor: LOCAL_ANCHOR,
       anchorExplicit: true,
-      scannedAt: SNAPSHOT_SCANNED_AT,
+      scannedAt: SNAPSHOT_SAVED_AT,
     });
-    if (snapshot.method !== 'shrink') throw new Error('expected a shrink snapshot');
-    expect(snapshot.data.params).toEqual({
-      method: 'shrink',
+  });
+
+  it('strips transient snapshotWarning from the snapshot while keeping warnings in data', () => {
+    const response: HeatScanPayload = {
+      ...makeHeatSnapshot({ source: 'okx', anchor: SNAPSHOT_ANCHOR, anchorExplicit: false }).data,
+      warnings: ['限频退避 1 次'],
+      snapshotWarning: '本次结果未能保存，刷新后可能只看到上次结果',
+    };
+    const snapshot = buildScanSnapshot(
+      { scope: 'equity', source: 'bitget', anchor: null },
+      response,
+      SNAPSHOT_SAVED_AT,
+    );
+
+    expect(isScanSnapshot(snapshot)).toBe(true);
+    expect('snapshotWarning' in (snapshot.data as object)).toBe(false);
+    expect(snapshot.data.warnings).toEqual(['限频退避 1 次']);
+    expect(snapshot).toMatchObject({
+      method: 'heat',
       scope: 'equity',
       source: 'okx',
-      topN: 42,
-      minQuoteVolume24h: 777,
-      anchor: LOCAL_ANCHOR,
+      anchor: SNAPSHOT_ANCHOR,
+      anchorExplicit: false,
+      scannedAt: SNAPSHOT_SCANNED_AT,
     });
+  });
+
+  it('always produces a heat snapshot the domain guard accepts', () => {
+    const snapshot: ScanSnapshot = buildScanSnapshot(
+      { scope: 'crypto', source: 'okx', anchor: null },
+      makeHeatSnapshot({ source: 'binance', scope: 'equity' }).data,
+      SNAPSHOT_SAVED_AT,
+    );
+    expect(snapshot.method).toBe('heat');
+    expect(isScanSnapshot(snapshot)).toBe(true);
   });
 });
 

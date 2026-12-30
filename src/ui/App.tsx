@@ -27,7 +27,7 @@ import { chartMarketContext } from './chart-market-context';
 import { cursorAnchoredLogicalRange, cursorAnchoredTimeRange, visibleBarCountForLogicalRange, visibleBarCountForWidth } from './chart-time-scale';
 import { fetchCandles, ServerCandleError } from './candle-fetch';
 import { candlestickAtTime, formatCandlestickPrice, formatHoverPricePercentage, hoverPricePercentage } from './candlestick-readout';
-import { CoinScanPanel, CoinScanResults } from './CoinScanPanel';
+import { CoinScanPanel } from './CoinScanPanel';
 import { nextMagnetMode, type MagnetMode } from './drawing-snap';
 import { useChartDrawings } from './chart-drawing';
 import { HeatReviewDrawer } from './HeatReviewDrawer';
@@ -166,8 +166,6 @@ function tradeRowSourcePrefix(trade: ReviewedTrade, mixedSources: boolean): stri
 
 const SIDEBAR_CONFIG_KEY = 'sidebar-config';
 const LEADER_COINS_KEY = 'leader-coins';
-// 手动降权的选品标的(人工判断日线结构不适合做多),独立于龙头币标记。
-const SCAN_DEMOTED_KEY = 'scan-demoted';
 const DEFAULT_SIDEBAR_WIDTH = 390;
 const MIN_SIDEBAR_WIDTH = 280;
 const COLLAPSED_SIDEBAR_WIDTH = 40;
@@ -236,26 +234,7 @@ export function App() {
   const [otherCoinOpen, setOtherCoinOpen] = useState(false);
   const [leaderCoinOpen, setLeaderCoinOpen] = useState(false);
   const [leaderCoins, setLeaderCoins] = useState<string[]>(() => loadStoredStringList(LEADER_COINS_KEY));
-  const [demotedCoins, setDemotedCoins] = useState<string[]>(() => loadStoredStringList(SCAN_DEMOTED_KEY));
   const [reviewMode, setReviewMode] = useState<ReviewMode>('trade');
-  /**
-   * The instrument the 选品 list asked to draw on ("去画线"). The scan list has
-   * no chart of its own — the levels are drawn in the review chart's 其他币
-   * panel — so this is how the request crosses from the scan module into the
-   * chart module. `null` = no pending request.
-   */
-  const [drawTarget, setDrawTarget] = useState<string | null>(null);
-  /** The timeframe the level drawer draws on (the user's levels are per-level). */
-  const [drawTimeframe, setDrawTimeframe] = useState<ReviewTimeframe>('1D');
-
-  /**
-   * Open the level drawer for one instrument. The 选品 list has no chart, so
-   * this switches the draw panel to the instrument the user picked.
-   */
-  function openLevelDrawer(instrument: string) {
-    setDrawTimeframe('1D');
-    setDrawTarget(instrument);
-  }
 
   function updateVisualAnalysisActive(active: boolean) {
     visualAnalysisActiveRef.current = active;
@@ -309,15 +288,11 @@ export function App() {
   // Bumped when a reveal has no further candlestick to show, so the chart
   // retries the future fetch instead of ignoring the click silently.
   const [futureRetryToken, setFutureRetryToken] = useState(0);
-  // The scan form, per-method saved snapshots and manual scan request live in
-  // one workspace owner; App only hands them to the panel/results and uses the
-  // selected source for the level drawer.
+  // The heat scan form, saved snapshot and manual scan request live in one
+  // workspace owner; App only hands them to the panel/results.
   const scan = useScanWorkspace(reviewMode === 'scan');
   const scanResult = scan.result;
-  const heatReview = useHeatReview(
-    scanResult?.method === 'heat' ? scanResult : null,
-    reviewMode === 'scan',
-  );
+  const heatReview = useHeatReview(scanResult, reviewMode === 'scan');
   // The server owns execution. App keeps only the current id and entry rails so
   // leaving 选品 never cancels, clears, or reconstructs the background run. The
   // pointer to that run survives a page reload in localStorage.
@@ -383,14 +358,6 @@ export function App() {
     setLeaderCoins((current) => current.filter((item) => item !== instrument));
   }
 
-  function toggleLeaderCoin(instrument: string) {
-    setLeaderCoins((current) => current.includes(instrument) ? current.filter((item) => item !== instrument) : [...current, instrument]);
-  }
-
-  function toggleDemotedCoin(instrument: string) {
-    setDemotedCoins((current) => current.includes(instrument) ? current.filter((item) => item !== instrument) : [...current, instrument]);
-  }
-
   // Tag list and per-tag counts are module-scoped to the merged 交易复盘
   // module (xlsx + bg- + bc-), so every save/tag route names `trade`.
   const reviewModule: ReviewModule = 'trade';
@@ -423,10 +390,6 @@ export function App() {
   useEffect(() => {
     window.localStorage.setItem(LEADER_COINS_KEY, JSON.stringify(leaderCoins));
   }, [leaderCoins]);
-
-  useEffect(() => {
-    window.localStorage.setItem(SCAN_DEMOTED_KEY, JSON.stringify(demotedCoins));
-  }, [demotedCoins]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
@@ -954,18 +917,12 @@ export function App() {
             <CoinScanPanel
               scope={scan.scope}
               source={scan.source}
-              method={scan.method}
-              topN={scan.topN}
-              minQuoteVolume24h={scan.minQuoteVolume24h}
               anchorInput={scan.anchorInput}
               scanning={scan.scanning}
               error={scan.error}
               warnings={[...scan.warnings, ...(scan.hydrationWarning ? [scan.hydrationWarning] : [])]}
               onScopeChange={scan.changeScope}
               onSourceChange={scan.changeSource}
-              onMethodChange={scan.changeMethod}
-              onTopNChange={scan.setTopN}
-              onMinQuoteVolume24hChange={scan.setMinQuoteVolume24h}
               onAnchorInputChange={scan.setAnchorInput}
               onScan={() => { void scan.scan(); }}
             />
@@ -1086,17 +1043,15 @@ export function App() {
           <>
             {!scan.ready ? (
               <div className="empty-state">正在恢复上次扫描…</div>
-            ) : scanResult && scanResult.method === 'heat' ? (
+            ) : scanResult ? (
               <HeatScanResults
                 result={scanResult.data}
                 label={snapshotContextLabel(scanResult)}
                 capitalFlowAnchor={new Date(scanResult.anchor).toISOString()}
                 onOpenReview={(instrument, queue) => {
-                  setDrawTarget(null);
                   heatReview.openReview(queue, instrument);
                 }}
                 onStartReview={(queue) => {
-                  setDrawTarget(null);
                   heatReview.startReview(queue);
                 }}
                 onStartVisualAnalysis={startVisualAnalysis}
@@ -1112,54 +1067,9 @@ export function App() {
                 ) : null}
               />
             ) : (
-              <CoinScanResults
-                result={scanResult ? scanResult.data : null}
-                snapshot={scanResult ?? undefined}
-                leaderCoins={leaderCoins}
-                onToggleLeaderCoin={toggleLeaderCoin}
-                demotedCoins={demotedCoins}
-                onToggleDemotedCoin={toggleDemotedCoin}
-                onDrawLevel={(instrument) => {
-                  heatReview.closeReview();
-                  openLevelDrawer(instrument);
-                }}
-              />
+              <div className="empty-state">在左侧选择参数并点击「扫描」</div>
             )}
-            {drawTarget && (
-              // 选品页没有自己的图，所以画线在一个浮层里做：OtherCoinChart 自己拉
-              // K 线、不依赖某一笔交易，锚点取"现在"——画的是当下这条线。
-              <div className="chart-float-stack level-drawer-stack">
-                <div className="level-drawer">
-                  <div className="level-drawer-head">
-                    <b>{drawTarget}</b>
-                    <div className="timeframes">
-                      {reviewTimeframes.map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          className={item === drawTimeframe ? 'selected' : ''}
-                          onClick={() => setDrawTimeframe(item)}
-                        >
-                          {item}
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" className="level-drawer-close" onClick={() => setDrawTarget(null)}>关闭</button>
-                  </div>
-                  <OtherCoinChart
-                    entryTime={new Date().toISOString()}
-                    timeframe={drawTimeframe}
-                    candleSource={scan.source}
-                    initialInstrument={drawTarget}
-                    drawable
-                    // 扫描板的线：只有这里画的线进「距线」测量（10/26 板隔离）。
-                    board="scan"
-                    onClose={() => setDrawTarget(null)}
-                  />
-                </div>
-              </div>
-            )}
-            {!drawTarget && scanResult && scanResult.method === 'heat' && heatReview.reviewInstrument && heatReview.reviewQueue && (
+            {scanResult && heatReview.reviewInstrument && heatReview.reviewQueue && (
               <HeatReviewDrawer
                 snapshot={scanResult}
                 instrument={heatReview.reviewInstrument}
@@ -1639,10 +1549,10 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
   const magnetCandles = visibleCandlesForFreeReplay(renderedCandles, revealBoundary);
   // The drawing layer (10/21): the tool row, the overlay, the drag handling and
   // the persistence now live in `chart-drawing.tsx`, shared with the trade-review
-  // chart and the 选品 level drawer.
+  // chart and the 选品热度筛图抽屉.
   const drawings = useChartDrawings({
     instrument: replay.instrument,
-    // 回溯复盘是复盘工作流 —— 它的线不进扫描的距线测量（10/26 板隔离）。
+    // 回溯复盘是复盘工作流 —— 它的线只留在 review 板（10/26 板隔离）。
     board: 'review',
     timeframe,
     tradeId: null,
@@ -2232,11 +2142,11 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint, onSelectTr
   /** Kept in a ref so the crosshair handler (bound once) reads the live trade. */
   const tradeRef = useRef(trade);
   // The drawing layer (10/21) — shared with the free-replay chart and the 选品
-  // level drawer. The trade's candles live in a ref (the chart re-renders for
+  // 热度筛图抽屉. The trade's candles live in a ref (the chart re-renders for
   // other reasons), so the hook is handed the ref.
   const drawings = useChartDrawings({
     instrument: trade.instrument,
-    // 交割单复盘是复盘工作流 —— 它的线不进扫描的距线测量（10/26 板隔离）。
+    // 交割单复盘是复盘工作流 —— 它的线只留在 review 板（10/26 板隔离）。
     board: 'review',
     timeframe,
     tradeId: trade.id,

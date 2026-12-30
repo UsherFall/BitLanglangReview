@@ -15,15 +15,15 @@ export type ChartDrawingKind = 'horizontal' | 'segment' | 'ray' | 'brush';
 /**
  * The board a drawing belongs to (10/26): which workflow drew it.
  *
- * - `'scan'`   — the 选品 level drawer; the 距线 scan measures ONLY these.
+ * - `'scan'`   — 选品's heat-review chart drawer (`HeatReviewDrawer`).
  * - `'review'` — the trade-review and free-replay charts.
  *
- * Visibility and measurement are board-scoped: a chart loads only its own
- * board's lines (canonical-instrument matched WITHIN the board), so a review
- * level never leaks into the scan's 距线 column and vice versa. The board is
- * orthogonal to the instrument's naming — a line keeps the native symbol of
- * the chart it was drawn on; `canonicalInstrument` bridges names inside one
- * board (a scan-source switch must not hide the coin's drawer lines).
+ * Visibility is board-scoped: a chart loads only its own board's lines
+ * (canonical-instrument matched WITHIN the board), so a review level never
+ * leaks into a scan-board chart and vice versa. The board is orthogonal to the
+ * instrument's naming — a line keeps the native symbol of the chart it was
+ * drawn on; `canonicalInstrument` bridges names inside one board (a scan-source
+ * switch must not hide the coin's drawer lines).
  */
 export type DrawingBoard = 'scan' | 'review';
 
@@ -50,24 +50,20 @@ export type ChartDrawing = {
    * The points of a drawing carry **seconds** (`time`), not milliseconds:
    * `pointFromClient` reads the x coordinate with lightweight-charts'
    * `timeScale().coordinateToTime(...)`, which returns seconds. Anything that
-   * compares a point with a candlestick timestamp MUST convert first — see
-   * `pointTimeMs` in `src/domain/level-alert.ts` (the 距线 path did not, and
-   * the ray interpolation was off by 1000×).
+   * compares a point with a candlestick timestamp MUST convert seconds to
+   * milliseconds first, or the comparison is off by 1000×.
    */
   points: ChartPoint[];
   /**
    * The close of the chart's last COMPLETED candlestick at the moment the
    * drawing was made (same timeframe), and that bar's timestamp (ms).
    *
-   * Why it exists (10/21): a level is drawn on ONE exchange's chart (Binance
-   * in the 选品 drawer) but measured on ANOTHER exchange's candles (the scan
-   * runs on Bitget). The two venues price the same base slightly differently,
-   * and a 1% offset is enough to turn an «alert» into a «far» on a 0.5×scale
-   * cut. These two fields freeze the price basis the line was drawn in, so
-   * the scan can rescale the line instead of guessing.
+   * They freeze the price basis the line was drawn in: a drawing made on one
+   * exchange's chart can be rescaled onto another exchange's price basis
+   * instead of guessed (venues price the same base slightly differently).
    *
    * Both are OPTIONAL: lines drawn before 10/21 have no reference and are
-   * measured unscaled (factor 1) — the pre-10/21 behaviour.
+   * treated as unscaled (factor 1) by consumers that rescale across venues.
    */
   refPrice?: number;
   refTime?: number;

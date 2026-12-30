@@ -84,9 +84,6 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
     const sourceParam = url.searchParams.get('source');
     const source: MarketDataSource = isMarketDataSource(sourceParam) ? sourceParam : defaultSource;
     if (method === 'heat') {
-      if (scope !== 'crypto') {
-        return send(res, 400, { error: 'Invalid scan parameters' });
-      }
       const anchor = parseOptionalNumber(url.searchParams.get('anchor'));
       if (anchor !== undefined && anchor <= 0) {
         return send(res, 400, { error: 'Invalid scan parameters' });
@@ -101,7 +98,9 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
         saveAndSend(res, payload, () => ({
           version: SCAN_SNAPSHOT_VERSION,
           method: 'heat',
-          scope: 'crypto',
+          // The scope is the form's saved preference; heat's pool is not
+          // filtered by it (so both crypto and equity are valid here).
+          scope,
           source,
           anchor: resolvedAnchor,
           anchorExplicit: anchor !== undefined,
@@ -114,35 +113,13 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
       }
       return;
     }
-    if (method === 'watch') {
-      const anchor = parseOptionalNumber(url.searchParams.get('anchor'));
-      if (anchor !== undefined && anchor <= 0) {
-        return send(res, 400, { error: 'Invalid scan parameters' });
-      }
-      try {
-        const result = await coinScanServices[source].scanWatch({ method: 'watch', source, anchor });
-        saveAndSend(res, result, () => ({
-          version: SCAN_SNAPSHOT_VERSION,
-          method: 'watch',
-          // The watch list crosses scopes and does not echo scope; the route's
-          // resolved scope is the only snapshot metadata for it.
-          scope,
-          source,
-          anchor: result.params.anchor as number,
-          anchorExplicit: anchor !== undefined,
-          scannedAt: result.scannedAt,
-          savedAt: new Date(now()).toISOString(),
-          data: result,
-        }));
-      } catch (error) {
-        send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
-      }
-      return;
-    }
-    if (method !== 'shrink' && method !== 'box') {
+    if (method !== 'box') {
       return send(res, 400, { error: 'Unsupported scan method' });
     }
     const scopeDefaults = defaultScanParams(source, scope);
+    // `topN` belonged to the removed shrink method; box keeps the legacy
+    // validation (it is not used by the scan) so existing box requests behave
+    // exactly as before.
     const topN = parseOptionalNumber(url.searchParams.get('topN'));
     const minQuoteVolume24h = parseOptionalNumber(url.searchParams.get('minQuoteVolume24h')) ?? scopeDefaults.minQuoteVolume24h;
     const anchor = parseOptionalNumber(url.searchParams.get('anchor'));
@@ -152,57 +129,31 @@ export function registerScanRoutes(server: ViteDevServer, deps: ScanRoutesDepend
     if (anchor !== undefined && anchor <= 0) {
       return send(res, 400, { error: 'Invalid scan parameters' });
     }
-    if (method === 'box') {
-      const minRun = parseOptionalNumber(url.searchParams.get('minRun'));
-      const maxRun = parseOptionalNumber(url.searchParams.get('maxRun'));
-      const maxHeightRatio = parseOptionalNumber(url.searchParams.get('maxHeightRatio'));
-      if (
-        (minRun !== undefined && minRun < 3) ||
-        (maxRun !== undefined && maxRun < 3) ||
-        (maxRun !== undefined && minRun !== undefined && maxRun < minRun) ||
-        (maxHeightRatio !== undefined && (maxHeightRatio <= 0 || maxHeightRatio > 2))
-      ) {
-        return send(res, 400, { error: 'Invalid scan parameters' });
-      }
-      try {
-        send(
-          res,
-          200,
-          await coinScanServices[source].scanBoxBrace({
-            scope,
-            source,
-            minQuoteVolume24h,
-            anchor,
-            minRun,
-            maxRun,
-            maxHeightRatio,
-          }),
-        );
-      } catch (error) {
-        send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
-      }
-      return;
+    const minRun = parseOptionalNumber(url.searchParams.get('minRun'));
+    const maxRun = parseOptionalNumber(url.searchParams.get('maxRun'));
+    const maxHeightRatio = parseOptionalNumber(url.searchParams.get('maxHeightRatio'));
+    if (
+      (minRun !== undefined && minRun < 3) ||
+      (maxRun !== undefined && maxRun < 3) ||
+      (maxRun !== undefined && minRun !== undefined && maxRun < minRun) ||
+      (maxHeightRatio !== undefined && (maxHeightRatio <= 0 || maxHeightRatio > 2))
+    ) {
+      return send(res, 400, { error: 'Invalid scan parameters' });
     }
     try {
-      const result = await coinScanServices[source].scanShrink({
-        method: 'shrink',
-        scope,
-        source,
-        topN,
-        minQuoteVolume24h,
-        anchor,
-      });
-      saveAndSend(res, result, () => ({
-        version: SCAN_SNAPSHOT_VERSION,
-        method: 'shrink',
-        scope,
-        source,
-        anchor: result.params.anchor as number,
-        anchorExplicit: anchor !== undefined,
-        scannedAt: result.scannedAt,
-        savedAt: new Date(now()).toISOString(),
-        data: result,
-      }));
+      send(
+        res,
+        200,
+        await coinScanServices[source].scanBoxBrace({
+          scope,
+          source,
+          minQuoteVolume24h,
+          anchor,
+          minRun,
+          maxRun,
+          maxHeightRatio,
+        }),
+      );
     } catch (error) {
       send(res, 502, { error: error instanceof Error ? error.message : 'Scan failed' });
     }

@@ -288,7 +288,7 @@ async function main() {
 
     await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: '选品', exact: true }).click();
-    await page.getByLabel('方法').selectOption('heat');
+    await page.getByLabel('扫描时间点').waitFor();
     await page.getByRole('button', { name: '扫描', exact: true }).click();
     await page.getByText('选品结果 · 活跃度').waitFor();
     assert.equal(await page.getByLabel('AI 热度品种数').inputValue(), '5');

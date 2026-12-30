@@ -100,7 +100,7 @@ export function tradingReviewApiPlugin(options: TradingReviewApiPluginOptions = 
       scanSnapshotStore = scanSnapshots;
       const coinScanServices = buildPerSource((source) => {
         const { tickerSource, candleSource, gate } = marketSources[source];
-        return new CoinScanService(tickerSource, candleSource, gate, drawingStore);
+        return new CoinScanService(tickerSource, candleSource, gate);
       });
       const marketHeatServices = buildPerSource((source) => {
         const { tickerSource, candleSource, gate, dailyGrid } = marketSources[source];

@@ -1,12 +1,11 @@
 /**
- * Box-braces (箱体蓄力) detection — an independent scan method, kept alongside
- * the 距线 scan.
+ * Box-braces (箱体蓄力) detection — an independent, API-only scan method
+ * (`/api/scan?method=box`); 选品's UI only offers heat.
  *
  * 10/20: the volatility-shrink detector this module used to contrast itself
  * against (`detectConvergence`) was REMOVED from the product — nine attempts at
  * it had all failed and the user ruled that "收敛算法实现不了"
- * (10-19-fakeout-retest-quality/research/HANDOFF.md §3.1). The 选品 scan now
- * measures the distance to the user's OWN drawn lines instead. This module stays
+ * (10-19-fakeout-retest-quality/research/HANDOFF.md §3.1). This module stays
  * because the user did NOT reject it: it finds a box whose HEIGHT is a small
  * fraction of the preceding move's own travel, still holding the upper half of
  * that move and not yet broken — on the 26 hand-picked "good stretches" that
@@ -14,8 +13,7 @@
  *
  * Everything here is look-ahead free (`candles[last]` is the decision bar) and
  * relative — no absolute percentage thresholds — so one calibration works on a
- * quiet blue chip and on a 5%-per-bar alt alike. Deriving the coarse screen is
- * NOT part of this module.
+ * quiet blue chip and on a 5%-per-bar alt alike.
  */
 import type { Candlestick } from './candlestick';
 
@@ -225,5 +223,4 @@ function selectWindow(windows: readonly BoxBrace[]): BoxBrace | null {
   }
   return best;
 }
-
 

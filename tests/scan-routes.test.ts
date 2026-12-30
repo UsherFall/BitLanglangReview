@@ -3,13 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LevelWatchResponse, ScanResponse } from '../src/domain/coin-scan';
 import type { MarketHeatResult } from '../src/domain/market-heat';
 import {
   SCAN_SNAPSHOT_VERSION,
   isScanSnapshot,
   type ScanSnapshot,
-  type ScanSnapshotMethod,
   type ScanSnapshots,
 } from '../src/domain/scan-snapshot';
 import type { MarketDataSource, ScanScope } from '../src/domain/scan-scope';
@@ -26,21 +24,6 @@ const NOW_ISO = new Date(NOW).toISOString();
 const LIVE_ANCHOR = NOW - 3_600_000;
 const SCANNED_AT = new Date(NOW - 2_000).toISOString();
 
-type ShrinkParams = {
-  method: 'shrink';
-  scope?: ScanScope;
-  source?: MarketDataSource;
-  topN?: number;
-  minQuoteVolume24h: number;
-  anchor?: number;
-};
-
-type WatchParams = {
-  method: 'watch';
-  source?: MarketDataSource;
-  anchor?: number;
-};
-
 type BoxParams = {
   scope: ScanScope;
   source: MarketDataSource;
@@ -52,28 +35,6 @@ type BoxParams = {
 };
 
 type HeatParams = { anchor: number; reviewInstrument?: string };
-
-function shrinkResponse(params: ShrinkParams): ScanResponse {
-  return {
-    scanned: [],
-    qualifiedCount: 0,
-    params: {
-      ...params,
-      scope: params.scope ?? 'crypto',
-      source: params.source ?? 'bitget',
-      anchor: params.anchor ?? LIVE_ANCHOR,
-    },
-    scannedAt: SCANNED_AT,
-  };
-}
-
-function watchResponse(params: WatchParams): LevelWatchResponse {
-  return {
-    scanned: [],
-    params: { ...params, anchor: params.anchor ?? LIVE_ANCHOR },
-    scannedAt: SCANNED_AT,
-  };
-}
 
 function heatResult(): MarketHeatResult {
   return {
@@ -87,39 +48,20 @@ function heatResult(): MarketHeatResult {
   };
 }
 
-function memorySnapshots(initial: ScanSnapshots = {}) {
-  const values = new Map<ScanSnapshotMethod, ScanSnapshot>();
-  for (const method of ['shrink', 'watch', 'heat'] as const) {
-    const snapshot = initial[method];
-    if (snapshot) values.set(snapshot.method, snapshot);
-  }
-  const save = vi.fn((snapshot: ScanSnapshot) => {
-    values.set(snapshot.method, snapshot);
-  });
-  const list = vi.fn((): ScanSnapshots => {
-    const snapshots: ScanSnapshots = {};
-    for (const [method, snapshot] of values) snapshots[method] = snapshot;
-    return snapshots;
-  });
-  return { store: { list, save }, save, list, values };
-}
-
 type HarnessOptions = {
   now?: () => number;
-  initial?: ScanSnapshots;
   saveError?: Error;
   listError?: Error;
   scanSnapshots?: Pick<ScanSnapshotStore, 'list' | 'save'>;
 };
 
 function harness(options: HarnessOptions = {}) {
-  const memory = memorySnapshots(options.initial);
+  const save = vi.fn((_snapshot: ScanSnapshot) => {});
+  const list = vi.fn((): ScanSnapshots => ({}));
   const { saveError, listError } = options;
-  if (saveError) memory.save.mockImplementation(() => { throw saveError; });
-  if (listError) memory.list.mockImplementation(() => { throw listError; });
+  if (saveError) save.mockImplementation(() => { throw saveError; });
+  if (listError) list.mockImplementation(() => { throw listError; });
 
-  const scanShrink = vi.fn(async (params: ShrinkParams) => shrinkResponse(params));
-  const scanWatch = vi.fn(async (params: WatchParams) => watchResponse(params));
   const scanBoxBrace = vi.fn(async (params: BoxParams) => ({
     rows: [],
     params: { ...params, anchor: params.anchor ?? LIVE_ANCHOR },
@@ -128,9 +70,9 @@ function harness(options: HarnessOptions = {}) {
   const computeHeat = vi.fn(async (_params: HeatParams) => heatResult());
 
   const coinScanServices = {
-    binance: { scanShrink, scanWatch, scanBoxBrace },
-    okx: { scanShrink, scanWatch, scanBoxBrace },
-    bitget: { scanShrink, scanWatch, scanBoxBrace },
+    binance: { scanBoxBrace },
+    okx: { scanBoxBrace },
+    bitget: { scanBoxBrace },
   } as unknown as ScanRoutesDependencies['coinScanServices'];
   const marketHeatServices = {
     binance: { computeHeat },
@@ -142,19 +84,10 @@ function harness(options: HarnessOptions = {}) {
     defaultSource: 'bitget',
     coinScanServices,
     marketHeatServices,
-    scanSnapshots: options.scanSnapshots ?? memory.store,
+    scanSnapshots: options.scanSnapshots ?? { list, save },
     now: options.now ?? (() => NOW),
   };
-  return {
-    deps,
-    scanShrink,
-    scanWatch,
-    scanBoxBrace,
-    computeHeat,
-    save: memory.save,
-    list: memory.list,
-    stored: memory.values,
-  };
+  return { deps, scanBoxBrace, computeHeat, save, list };
 }
 
 function routesFor(h: ReturnType<typeof harness>) {
@@ -170,14 +103,32 @@ describe('registerScanRoutes', () => {
     const config = await invokeRoute(handlers.get('/api/scan/config')!);
     expect(config.status).toBe(200);
     expect(config.json).toEqual({ source: 'bitget' });
-    expect(h.scanShrink).not.toHaveBeenCalled();
     expect(h.computeHeat).not.toHaveBeenCalled();
+    expect(h.scanBoxBrace).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
+
+    const rejectedConfig = await invokeRoute(handlers.get('/api/scan/config')!, { method: 'POST' });
+    expect(rejectedConfig.status).toBe(405);
+    expect(rejectedConfig.json).toEqual({ error: 'Method not allowed' });
+  });
+
+  it('rejects non-GET scan requests without calling a service or saving', async () => {
+    const h = harness();
+    const { handlers } = routesFor(h);
+
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+      const response = await invokeRoute(handlers.get('/api/scan')!, { method, url: '/?method=heat&anchor=123' });
+      expect(response.status, method).toBe(405);
+      expect(response.json, method).toEqual({ error: 'Method not allowed' });
+    }
+    expect(h.computeHeat).not.toHaveBeenCalled();
+    expect(h.scanBoxBrace).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
   });
 
   it('answers GET /api/scan/snapshots with the store contents and rejects every non-GET method', async () => {
     const h = harness();
-    const saved = { shrink: { marker: 'saved' } } as unknown as ScanSnapshots;
+    const saved = { heat: { marker: 'saved' } } as unknown as ScanSnapshots;
     h.list.mockReturnValue(saved);
     const { handlers } = routesFor(h);
 
@@ -213,41 +164,47 @@ describe('registerScanRoutes', () => {
     }
   });
 
-  it('parses shrink parameters and saves a snapshot built from the server-resolved values', async () => {
+  it('answers heat scans in both crypto and equity scopes and records the request scope in the snapshot', async () => {
     const h = harness({ now: () => NOW });
     const { handlers } = routesFor(h);
+    const scan = (url: string) => invokeRoute(handlers.get('/api/scan')!, { url });
 
-    const response = await invokeRoute(handlers.get('/api/scan')!, {
-      url: '/?method=shrink&source=okx&scope=equity&topN=5&minQuoteVolume24h=100&anchor=123',
-    });
-    expect(response.status).toBe(200);
-    expect(h.scanShrink).toHaveBeenCalledWith({
-      method: 'shrink',
-      scope: 'equity',
-      source: 'okx',
-      topN: 5,
-      minQuoteVolume24h: 100,
-      anchor: 123,
-    });
-
-    const expected = shrinkResponse(h.scanShrink.mock.calls[0][0]);
-    expect(response.json).toEqual(expected);
-    expect(response.json.snapshotWarning).toBeUndefined();
+    const equity = await scan('/?method=heat&scope=equity&source=okx&anchor=123');
+    expect(equity.status).toBe(200);
+    expect(h.computeHeat).toHaveBeenCalledWith({ anchor: 123 });
+    const equityPayload = { ...heatResult(), source: 'okx', anchor: 123, scannedAt: NOW_ISO };
+    expect(equity.json).toEqual(equityPayload);
+    expect(equity.json.scope).toBeUndefined();
+    expect(equity.json.snapshotWarning).toBeUndefined();
     expect(h.save).toHaveBeenCalledTimes(1);
-
-    const snapshot = h.save.mock.calls[0][0];
-    expect(snapshot).toEqual({
+    expect(h.save.mock.calls[0][0]).toEqual({
       version: SCAN_SNAPSHOT_VERSION,
-      method: 'shrink',
+      method: 'heat',
       scope: 'equity',
       source: 'okx',
       anchor: 123,
       anchorExplicit: true,
-      scannedAt: SCANNED_AT,
+      scannedAt: NOW_ISO,
       savedAt: NOW_ISO,
-      data: expected,
+      data: equityPayload,
     });
-    expect(isScanSnapshot(snapshot)).toBe(true);
+    expect(isScanSnapshot(h.save.mock.calls[0][0])).toBe(true);
+
+    const crypto = await scan('/?method=heat&scope=crypto&source=binance&anchor=456');
+    expect(crypto.status).toBe(200);
+    expect(h.computeHeat).toHaveBeenLastCalledWith({ anchor: 456 });
+    expect(crypto.json).toEqual({ ...heatResult(), source: 'binance', anchor: 456, scannedAt: NOW_ISO });
+    expect(h.save.mock.calls[1][0]).toMatchObject({
+      version: SCAN_SNAPSHOT_VERSION,
+      method: 'heat',
+      scope: 'crypto',
+      source: 'binance',
+      anchor: 456,
+      anchorExplicit: true,
+      scannedAt: NOW_ISO,
+      savedAt: NOW_ISO,
+    });
+    expect(isScanSnapshot(h.save.mock.calls[1][0])).toBe(true);
   });
 
   it('derives anchorExplicit from the request, including when the explicit anchor equals now', async () => {
@@ -255,177 +212,85 @@ describe('registerScanRoutes', () => {
     const { handlers } = routesFor(h);
     const scan = (url: string) => invokeRoute(handlers.get('/api/scan')!, { url });
 
-    const explicitNow = await scan(`/?method=shrink&source=binance&anchor=${NOW}`);
+    const explicitNow = await scan(`/?method=heat&source=binance&anchor=${NOW}`);
     expect(explicitNow.status).toBe(200);
-    const explicitSnapshot = h.save.mock.calls[0][0];
-    expect(explicitSnapshot.anchor).toBe(NOW);
-    expect(explicitSnapshot.anchorExplicit).toBe(true);
-    expect(explicitSnapshot.source).toBe('binance');
-    expect(explicitSnapshot.scope).toBe('crypto');
-
-    const live = await scan('/?method=shrink&source=binance');
-    expect(live.status).toBe(200);
-    expect(h.scanShrink.mock.calls.at(-1)?.[0]).toMatchObject({ anchor: undefined, source: 'binance', scope: 'crypto' });
-    const liveSnapshot = h.save.mock.calls[1][0];
-    expect(liveSnapshot).toMatchObject({
-      anchor: LIVE_ANCHOR,
-      anchorExplicit: false,
-      source: 'binance',
+    expect(h.computeHeat).toHaveBeenCalledWith({ anchor: NOW });
+    expect(h.save.mock.calls[0][0]).toMatchObject({
       scope: 'crypto',
+      source: 'binance',
+      anchor: NOW,
+      anchorExplicit: true,
+      scannedAt: NOW_ISO,
+      savedAt: NOW_ISO,
+    });
+
+    const live = await scan('/?method=heat&source=binance');
+    expect(live.status).toBe(200);
+    expect(h.computeHeat).toHaveBeenLastCalledWith({ anchor: NOW });
+    expect(live.json).toEqual({ ...heatResult(), source: 'binance', anchor: NOW, scannedAt: NOW_ISO });
+    expect(h.save.mock.calls[1][0]).toMatchObject({
+      scope: 'crypto',
+      source: 'binance',
+      anchor: NOW,
+      anchorExplicit: false,
     });
 
     // A non-numeric anchor is the same as no anchor for the existing parser.
-    const bogusAnchor = await scan('/?method=shrink&anchor=not-a-number');
+    const bogusAnchor = await scan('/?method=heat&anchor=not-a-number');
     expect(bogusAnchor.status).toBe(200);
-    expect(h.scanShrink.mock.calls.at(-1)?.[0]).toMatchObject({ anchor: undefined });
-    expect(h.save.mock.calls[2][0]).toMatchObject({ anchor: LIVE_ANCHOR, anchorExplicit: false });
+    expect(h.computeHeat).toHaveBeenLastCalledWith({ anchor: NOW });
+    expect(h.save.mock.calls[2][0]).toMatchObject({ anchor: NOW, anchorExplicit: false });
 
     // An unknown source falls back to the server's startup default.
-    const unknownSource = await scan('/?method=shrink&source=coinbase');
+    const unknownSource = await scan('/?method=heat&source=coinbase');
     expect(unknownSource.status).toBe(200);
-    expect(h.scanShrink.mock.calls.at(-1)?.[0]).toMatchObject({ source: 'bitget' });
-    expect(h.save.mock.calls[3][0]).toMatchObject({ source: 'bitget', anchor: LIVE_ANCHOR });
+    expect(h.computeHeat).toHaveBeenLastCalledWith({ anchor: NOW });
+    expect(unknownSource.json.source).toBe('bitget');
+    expect(h.save.mock.calls[3][0]).toMatchObject({ source: 'bitget', scope: 'crypto', anchor: NOW });
   });
 
-  it('rejects invalid scan parameters and unknown methods before calling a service or saving', async () => {
+  it('rejects invalid heat scan parameters before calling the service or saving', async () => {
     const h = harness();
     const { handlers } = routesFor(h);
 
     for (const url of [
-      '/?method=shrink&scope=invalid',
-      '/?method=shrink&topN=0',
-      '/?method=shrink&minQuoteVolume24h=-1',
-      '/?method=shrink&anchor=0',
-      '/?method=shrink&anchor=-5',
-      '/?method=heat&scope=equity',
+      '/?method=heat&scope=invalid',
+      '/?method=heat&scope=futures',
       '/?method=heat&anchor=0',
-      '/?method=watch&anchor=0',
-      '/?method=unknown',
+      '/?method=heat&anchor=-5',
+      '/?method=heat&scope=equity&anchor=0',
     ]) {
       const response = await invokeRoute(handlers.get('/api/scan')!, { url });
       expect(response.status, url).toBe(400);
+      expect(response.json, url).toEqual({ error: 'Invalid scan parameters' });
     }
 
-    expect(h.scanShrink).not.toHaveBeenCalled();
-    expect(h.scanWatch).not.toHaveBeenCalled();
     expect(h.computeHeat).not.toHaveBeenCalled();
+    expect(h.scanBoxBrace).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('does not save when the shrink scan fails', async () => {
+  it('rejects legacy shrink/watch methods and unknown or missing methods as unsupported', async () => {
     const h = harness();
-    h.scanShrink.mockRejectedValueOnce(new Error('exchange down'));
     const { handlers } = routesFor(h);
 
-    const response = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=shrink&source=okx&anchor=123' });
-    expect(response.status).toBe(502);
-    expect(response.json).toEqual({ error: 'exchange down' });
+    for (const url of [
+      '/?method=shrink',
+      '/?method=shrink&scope=equity&source=okx&anchor=123',
+      '/?method=watch',
+      '/?method=watch&scope=equity&source=okx&anchor=123',
+      '/?method=boxed',
+      '/?method=unknown',
+      '/',
+    ]) {
+      const response = await invokeRoute(handlers.get('/api/scan')!, { url });
+      expect(response.status, url).toBe(400);
+      expect(response.json, url).toEqual({ error: 'Unsupported scan method' });
+    }
+
+    expect(h.computeHeat).not.toHaveBeenCalled();
+    expect(h.scanBoxBrace).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
-  });
-
-  it('saves watch snapshots with the request scope and the response-resolved anchor', async () => {
-    const h = harness({ now: () => NOW });
-    const { handlers } = routesFor(h);
-    const scan = (url: string) => invokeRoute(handlers.get('/api/scan')!, { url });
-
-    const explicit = await scan('/?method=watch&scope=equity&source=okx&anchor=123&topN=5&minQuoteVolume24h=100');
-    expect(explicit.status).toBe(200);
-    expect(h.scanWatch).toHaveBeenCalledWith({ method: 'watch', source: 'okx', anchor: 123 });
-    const explicitResult = watchResponse(h.scanWatch.mock.calls[0][0]);
-    expect(explicit.json).toEqual(explicitResult);
-
-    const explicitSnapshot = h.save.mock.calls[0][0];
-    expect(explicitSnapshot).toEqual({
-      version: SCAN_SNAPSHOT_VERSION,
-      method: 'watch',
-      scope: 'equity',
-      source: 'okx',
-      anchor: 123,
-      anchorExplicit: true,
-      scannedAt: SCANNED_AT,
-      savedAt: NOW_ISO,
-      data: explicitResult,
-    });
-    expect(isScanSnapshot(explicitSnapshot)).toBe(true);
-
-    const live = await scan('/?method=watch&scope=equity&source=bitget');
-    expect(live.status).toBe(200);
-    expect(h.scanWatch.mock.calls.at(-1)?.[0]).toEqual({ method: 'watch', source: 'bitget', anchor: undefined });
-    expect(h.save.mock.calls[1][0]).toMatchObject({
-      method: 'watch',
-      scope: 'equity',
-      source: 'bitget',
-      anchor: LIVE_ANCHOR,
-      anchorExplicit: false,
-      savedAt: NOW_ISO,
-    });
-
-    const bogusAnchor = await scan('/?method=watch&anchor=not-a-number');
-    expect(bogusAnchor.status).toBe(200);
-    expect(h.scanWatch.mock.calls.at(-1)?.[0]).toEqual({ method: 'watch', source: 'bitget', anchor: undefined });
-    expect(h.save.mock.calls[2][0]).toMatchObject({ anchor: LIVE_ANCHOR, anchorExplicit: false });
-  });
-
-  it('does not save when the watch scan fails', async () => {
-    const h = harness();
-    h.scanWatch.mockRejectedValueOnce(new Error('watch failed'));
-    const { handlers } = routesFor(h);
-
-    const response = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=watch&anchor=123' });
-    expect(response.status).toBe(502);
-    expect(response.json).toEqual({ error: 'watch failed' });
-    expect(h.save).not.toHaveBeenCalled();
-  });
-
-  it('adds scannedAt/source/anchor to the heat scan, saves the same payload, and leaves /api/market-heat bare', async () => {
-    const h = harness({ now: () => NOW });
-    const { handlers } = routesFor(h);
-
-    const historical = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&source=okx&anchor=123' });
-    expect(historical.status).toBe(200);
-    expect(h.computeHeat).toHaveBeenCalledWith({ anchor: 123 });
-    const historicalPayload = { ...heatResult(), source: 'okx', anchor: 123, scannedAt: NOW_ISO };
-    expect(historical.json).toEqual(historicalPayload);
-    expect(historical.json.snapshotWarning).toBeUndefined();
-    expect(h.save.mock.calls[0][0]).toEqual({
-      version: SCAN_SNAPSHOT_VERSION,
-      method: 'heat',
-      scope: 'crypto',
-      source: 'okx',
-      anchor: 123,
-      anchorExplicit: true,
-      scannedAt: NOW_ISO,
-      savedAt: NOW_ISO,
-      data: historicalPayload,
-    });
-    expect(isScanSnapshot(h.save.mock.calls[0][0])).toBe(true);
-
-    const live = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&source=bitget' });
-    expect(live.status).toBe(200);
-    expect(h.computeHeat.mock.calls.at(-1)?.[0]).toEqual({ anchor: NOW });
-    expect(live.json).toEqual({ ...heatResult(), source: 'bitget', anchor: NOW, scannedAt: NOW_ISO });
-    expect(h.save.mock.calls[1][0]).toMatchObject({
-      method: 'heat',
-      scope: 'crypto',
-      source: 'bitget',
-      anchor: NOW,
-      anchorExplicit: false,
-      scannedAt: NOW_ISO,
-      savedAt: NOW_ISO,
-    });
-
-    // The review-side market-heat endpoint is a different contract: no scan
-    // fields, no snapshot.
-    const reviewHeat = await invokeRoute(handlers.get('/api/market-heat')!, {
-      url: '/?instrument=BTCUSDT&anchor=789',
-    });
-    expect(reviewHeat.status).toBe(200);
-    expect(h.computeHeat.mock.calls.at(-1)?.[0]).toEqual({ anchor: 789, reviewInstrument: 'BTCUSDT' });
-    expect(reviewHeat.json).toEqual(heatResult());
-    expect(reviewHeat.json.source).toBeUndefined();
-    expect(reviewHeat.json.anchor).toBeUndefined();
-    expect(reviewHeat.json.scannedAt).toBeUndefined();
-    expect(h.save).toHaveBeenCalledTimes(2);
   });
 
   it('does not save when the heat scan fails', async () => {
@@ -433,13 +298,13 @@ describe('registerScanRoutes', () => {
     h.computeHeat.mockRejectedValueOnce(new Error('heat failed'));
     const { handlers } = routesFor(h);
 
-    const response = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&anchor=123' });
+    const response = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=heat&scope=equity&anchor=123' });
     expect(response.status).toBe(502);
     expect(response.json).toEqual({ error: 'heat failed' });
     expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('never saves box scan results', async () => {
+  it('keeps the box route unchanged and never saves box results', async () => {
     const h = harness();
     const { handlers } = routesFor(h);
 
@@ -456,73 +321,77 @@ describe('registerScanRoutes', () => {
       maxRun: 10,
       maxHeightRatio: 1.2,
     });
-    expect(h.scanShrink).not.toHaveBeenCalled();
+    expect(response.json).toMatchObject({
+      params: { scope: 'equity', source: 'okx', minQuoteVolume24h: 100, anchor: 123 },
+      scannedAt: SCANNED_AT,
+    });
+    expect(h.computeHeat).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('keeps the shrink result and adds only a transient snapshotWarning when saving fails', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const h = harness({ now: () => NOW, saveError: new Error('disk full') });
-      const { handlers } = routesFor(h);
+  it('keeps box parameter defaults and validation unchanged', async () => {
+    const h = harness();
+    const { handlers } = routesFor(h);
 
-      const response = await invokeRoute(handlers.get('/api/scan')!, {
-        url: '/?method=shrink&source=okx&anchor=123',
-      });
-      expect(response.status).toBe(200);
-      const expected = shrinkResponse(h.scanShrink.mock.calls[0][0]);
-      expect(response.json).toEqual({ ...expected, snapshotWarning: SCAN_SNAPSHOT_SAVE_WARNING });
+    const defaulted = await invokeRoute(handlers.get('/api/scan')!, { url: '/?method=box&source=bitget&scope=equity' });
+    expect(defaulted.status).toBe(200);
+    expect(h.scanBoxBrace).toHaveBeenCalledTimes(1);
+    expect(h.scanBoxBrace.mock.calls[0][0]).toMatchObject({
+      scope: 'equity',
+      source: 'bitget',
+      minQuoteVolume24h: 3_000_000,
+    });
+    expect(h.scanBoxBrace.mock.calls[0][0].anchor).toBeUndefined();
+    expect(h.scanBoxBrace.mock.calls[0][0].minRun).toBeUndefined();
 
-      expect(h.save).toHaveBeenCalledTimes(1);
-      const attempted = h.save.mock.calls[0][0];
-      expect(attempted.data).toEqual(expected);
-      expect(attempted.data.snapshotWarning).toBeUndefined();
-      expect(isScanSnapshot(attempted)).toBe(true);
-      expect(warn).toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
+    for (const url of [
+      '/?method=box&anchor=0',
+      '/?method=box&minQuoteVolume24h=-1',
+      '/?method=box&minRun=2',
+      '/?method=box&maxRun=2',
+      '/?method=box&minRun=10&maxRun=5',
+      '/?method=box&maxHeightRatio=0',
+      '/?method=box&maxHeightRatio=2.1',
+    ]) {
+      const response = await invokeRoute(handlers.get('/api/scan')!, { url });
+      expect(response.status, url).toBe(400);
+      expect(response.json, url).toEqual({ error: 'Invalid scan parameters' });
     }
+
+    expect(h.scanBoxBrace).toHaveBeenCalledTimes(1);
+    expect(h.computeHeat).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
   });
 
-  it('keeps the watch result and adds only a transient snapshotWarning when saving fails', async () => {
+  it('keeps the heat result and adds only a transient snapshotWarning when saving fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const h = harness({ now: () => NOW, saveError: new Error('disk full') });
       const { handlers } = routesFor(h);
 
       const response = await invokeRoute(handlers.get('/api/scan')!, {
-        url: '/?method=watch&scope=equity&source=okx&anchor=123',
-      });
-      expect(response.status).toBe(200);
-      const expected = watchResponse(h.scanWatch.mock.calls[0][0]);
-      expect(response.json).toEqual({ ...expected, snapshotWarning: SCAN_SNAPSHOT_SAVE_WARNING });
-
-      const attempted = h.save.mock.calls[0][0];
-      expect(attempted.data).toEqual(expected);
-      expect(attempted.data.snapshotWarning).toBeUndefined();
-      expect(isScanSnapshot(attempted)).toBe(true);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('keeps the heat result (with scannedAt) and adds only a transient snapshotWarning when saving fails', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const h = harness({ now: () => NOW, saveError: new Error('disk full') });
-      const { handlers } = routesFor(h);
-
-      const response = await invokeRoute(handlers.get('/api/scan')!, {
-        url: '/?method=heat&source=okx&anchor=123',
+        url: '/?method=heat&scope=equity&source=okx&anchor=123',
       });
       expect(response.status).toBe(200);
       const expected = { ...heatResult(), source: 'okx', anchor: 123, scannedAt: NOW_ISO };
       expect(response.json).toEqual({ ...expected, snapshotWarning: SCAN_SNAPSHOT_SAVE_WARNING });
 
+      expect(h.save).toHaveBeenCalledTimes(1);
       const attempted = h.save.mock.calls[0][0];
-      expect(attempted.data).toEqual(expected);
-      expect(attempted.data.snapshotWarning).toBeUndefined();
+      expect(attempted).toEqual({
+        version: SCAN_SNAPSHOT_VERSION,
+        method: 'heat',
+        scope: 'equity',
+        source: 'okx',
+        anchor: 123,
+        anchorExplicit: true,
+        scannedAt: NOW_ISO,
+        savedAt: NOW_ISO,
+        data: expected,
+      });
+      expect(attempted.data).not.toHaveProperty('snapshotWarning');
       expect(isScanSnapshot(attempted)).toBe(true);
+      expect(warn).toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }
@@ -538,10 +407,31 @@ describe('registerScanRoutes', () => {
       expect(response.status).toBe(200);
       expect(h.computeHeat).toHaveBeenCalledWith({ anchor: NOW });
       expect(response.json).toMatchObject({ source: 'bitget', anchor: NOW, scannedAt: NOW_ISO });
-      expect(h.save.mock.calls[0][0]).toMatchObject({ anchor: NOW, savedAt: NOW_ISO });
+      expect(h.save.mock.calls[0][0]).toMatchObject({
+        scope: 'crypto',
+        anchor: NOW,
+        anchorExplicit: false,
+        savedAt: NOW_ISO,
+      });
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('leaves /api/market-heat a bare review endpoint with no scan fields and no snapshot', async () => {
+    const h = harness({ now: () => NOW });
+    const { handlers } = routesFor(h);
+
+    const reviewHeat = await invokeRoute(handlers.get('/api/market-heat')!, {
+      url: '/?instrument=BTCUSDT&anchor=789',
+    });
+    expect(reviewHeat.status).toBe(200);
+    expect(h.computeHeat).toHaveBeenCalledWith({ anchor: 789, reviewInstrument: 'BTCUSDT' });
+    expect(reviewHeat.json).toEqual(heatResult());
+    expect(reviewHeat.json.source).toBeUndefined();
+    expect(reviewHeat.json.anchor).toBeUndefined();
+    expect(reviewHeat.json.scannedAt).toBeUndefined();
+    expect(h.save).not.toHaveBeenCalled();
   });
 });
 
@@ -564,47 +454,20 @@ describe('scan snapshot routes with the SQLite store', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  it('round-trips successful scans, replaces only the scanned method, and preserves the old rows on failure', async () => {
+  it('round-trips heat scans, replaces the single heat row, and preserves the old row on failure', async () => {
     store = new ScanSnapshotStore(databasePath);
     const h = harness({ now: () => NOW, scanSnapshots: store });
     const { handlers } = routesFor(h);
     const scan = (url: string) => invokeRoute(handlers.get('/api/scan')!, { url });
     const snapshots = () => invokeRoute(handlers.get('/api/scan/snapshots')!);
 
-    const shrinkResponseRoute = await scan('/?method=shrink&source=okx&anchor=111');
-    expect(shrinkResponseRoute.status).toBe(200);
-    const watchResponseRoute = await scan('/?method=watch&scope=equity&source=binance&anchor=222');
-    expect(watchResponseRoute.status).toBe(200);
-    const heatResponseRoute = await scan('/?method=heat&source=bitget&anchor=333');
-    expect(heatResponseRoute.status).toBe(200);
-
+    const first = await scan('/?method=heat&scope=crypto&source=bitget&anchor=333');
+    expect(first.status).toBe(200);
     const initial = await snapshots();
     expect(initial.status).toBe(200);
-    const first = initial.json.snapshots;
-    expect(Object.keys(first).sort()).toEqual(['heat', 'shrink', 'watch']);
-    expect(first.shrink).toMatchObject({
-      version: SCAN_SNAPSHOT_VERSION,
-      method: 'shrink',
-      scope: 'crypto',
-      source: 'okx',
-      anchor: 111,
-      anchorExplicit: true,
-      scannedAt: SCANNED_AT,
-      savedAt: NOW_ISO,
-    });
-    expect(first.shrink.data).toEqual(shrinkResponseRoute.json);
-    expect(first.watch).toMatchObject({
-      version: SCAN_SNAPSHOT_VERSION,
-      method: 'watch',
-      scope: 'equity',
-      source: 'binance',
-      anchor: 222,
-      anchorExplicit: true,
-      scannedAt: SCANNED_AT,
-      savedAt: NOW_ISO,
-    });
-    expect(first.watch.data).toEqual(watchResponseRoute.json);
-    expect(first.heat).toMatchObject({
+    const baseline = initial.json.snapshots;
+    expect(Object.keys(baseline)).toEqual(['heat']);
+    expect(baseline.heat).toMatchObject({
       version: SCAN_SNAPSHOT_VERSION,
       method: 'heat',
       scope: 'crypto',
@@ -614,38 +477,50 @@ describe('scan snapshot routes with the SQLite store', () => {
       scannedAt: NOW_ISO,
       savedAt: NOW_ISO,
     });
-    expect(first.heat.data).toEqual(heatResponseRoute.json);
-    for (const snapshot of Object.values(first)) expect(isScanSnapshot(snapshot)).toBe(true);
+    expect(baseline.heat.data).toEqual(first.json);
+    expect(isScanSnapshot(baseline.heat)).toBe(true);
 
-    // A new watch scan replaces only watch; the other methods stay byte-for-byte.
-    const rewatch = await scan('/?method=watch&scope=equity&source=binance&anchor=999');
-    expect(rewatch.status).toBe(200);
-    const baseline = (await snapshots()).json.snapshots;
-    expect(baseline.watch).toMatchObject({ anchor: 999, scope: 'equity', source: 'binance', anchorExplicit: true });
-    expect(baseline.watch.data).toEqual(rewatch.json);
-    expect(baseline.shrink).toEqual(first.shrink);
-    expect(baseline.heat).toEqual(first.heat);
+    // A new equity scan replaces the single heat row.
+    const second = await scan('/?method=heat&scope=equity&source=okx&anchor=444');
+    expect(second.status).toBe(200);
+    expect(Object.keys((await snapshots()).json.snapshots)).toEqual(['heat']);
+    const next = (await snapshots()).json.snapshots;
+    expect(next.heat).toMatchObject({
+      scope: 'equity',
+      source: 'okx',
+      anchor: 444,
+      anchorExplicit: true,
+    });
+    expect(next.heat.data).toEqual(second.json);
+
+    // Legacy methods are rejected and never touch the stored heat snapshot.
+    for (const legacyMethod of ['shrink', 'watch']) {
+      const legacy = await scan(`/?method=${legacyMethod}&scope=equity&source=okx&anchor=555`);
+      expect(legacy.status).toBe(400);
+      expect(legacy.json).toEqual({ error: 'Unsupported scan method' });
+    }
+    expect((await snapshots()).json).toEqual({ snapshots: next });
 
     // A failed scan does not touch the previous snapshot.
-    h.scanShrink.mockRejectedValueOnce(new Error('exchange down'));
-    const failed = await scan('/?method=shrink&source=okx&anchor=444');
+    h.computeHeat.mockRejectedValueOnce(new Error('heat failed'));
+    const failed = await scan('/?method=heat&scope=crypto&source=bitget&anchor=666');
     expect(failed.status).toBe(502);
-    expect((await snapshots()).json).toEqual({ snapshots: baseline });
+    expect((await snapshots()).json).toEqual({ snapshots: next });
 
     // A successful service response that fails snapshot validation still
     // answers 200 with the result + warning, and never overwrites the old row.
-    h.scanShrink.mockImplementationOnce(async (params) => {
-      const result = shrinkResponse(params);
-      result.params = { ...result.params, scope: 'equity' };
-      return result;
-    });
-    const invalid = await scan('/?method=shrink&source=okx&anchor=555');
+    h.computeHeat.mockImplementationOnce(async () =>
+      ({ ...heatResult(), tier: 'impossible' } as unknown as MarketHeatResult));
+    const invalid = await scan('/?method=heat&scope=equity&source=okx&anchor=777');
     expect(invalid.status).toBe(200);
     expect(invalid.json).toMatchObject({
-      params: { scope: 'equity', anchor: 555 },
+      tier: 'impossible',
+      source: 'okx',
+      anchor: 777,
       snapshotWarning: SCAN_SNAPSHOT_SAVE_WARNING,
     });
-    expect((await snapshots()).json).toEqual({ snapshots: baseline });
+    expect(invalid.json.scope).toBeUndefined();
+    expect((await snapshots()).json).toEqual({ snapshots: next });
 
     // A SQLite write failure leaves the old row intact and is reported.
     const trigger = new Database(databasePath);
@@ -655,13 +530,14 @@ describe('scan snapshot routes with the SQLite store', () => {
       begin select raise(ABORT, 'snapshot write rejected'); end;
     `);
     trigger.close();
-    const next = await scan('/?method=shrink&source=okx&anchor=666');
-    expect(next.status).toBe(200);
-    expect(next.json).toMatchObject({
-      params: { scope: 'crypto', anchor: 666 },
+    const writeFailed = await scan('/?method=heat&scope=equity&source=okx&anchor=888');
+    expect(writeFailed.status).toBe(200);
+    expect(writeFailed.json).toMatchObject({
+      anchor: 888,
+      source: 'okx',
       snapshotWarning: SCAN_SNAPSHOT_SAVE_WARNING,
     });
-    expect((await snapshots()).json).toEqual({ snapshots: baseline });
+    expect((await snapshots()).json).toEqual({ snapshots: next });
 
     // A whole-store read failure becomes a readable 500; the UI can fall back.
     store.close();

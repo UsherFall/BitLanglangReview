@@ -24,8 +24,8 @@ function installTestStorage() {
 
 async function openHeatScan() {
   fireEvent.click(screen.getByRole('button', { name: '选品' }));
-  await waitFor(() => expect(screen.getByLabelText('方法')).toBeTruthy());
-  fireEvent.change(screen.getByLabelText('方法'), { target: { value: 'heat' } });
+  // 选品 is heat-only now: no method <select> to pick; wait for the panel form.
+  await waitFor(() => expect(screen.getByLabelText('扫描时间点')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: '扫描' }));
   await waitFor(() => expect(screen.getByText('选品结果 · 活跃度')).toBeTruthy());
 }

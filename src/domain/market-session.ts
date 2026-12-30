@@ -93,8 +93,9 @@ export const US_NYSE_EARLY_CLOSES: Readonly<Record<string, number>> = {
  * equity cycle as pre-market / regular / after-hours / OVERNIGHT
  * (`Perpetual Futures on Traditional Assets` FAQ); the scan deliberately covers
  * the first three and treats the thin overnight session (20:00–04:00 ET) as
- * closed, because that is the regime the volatility-shrink scan misreads as
- * 蓄力 (measured: overnight median 5m range is 1/3 of the regular session's).
+ * closed, because the thin overnight regime makes range-based detectors
+ * misread noise as 蓄力/箱体 (measured: overnight median 5m range is 1/3 of the
+ * regular session's).
  */
 export const MARKET_SESSIONS: Readonly<Record<MarketClass, MarketSessionSpec>> = {
   US_EQUITY: {

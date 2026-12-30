@@ -26,9 +26,9 @@ import { brushPath, timeForBrushCoordinate, type BrushCoordinateContext } from '
  *
  * A drawing's points carry **seconds** (`lightweight-charts`' `coordinateToTime`
  * returns seconds) while a candlestick's `timestamp` is **milliseconds**. The
- * conversion happens in ONE place — `pointTimeMs` in `src/domain/level-alert.ts`
- * — and the 距线 path reads it from there. Do not compare a point's `time` with
- * a candle's `timestamp` directly.
+ * conversion must happen before comparing a point's `time` with a candle's
+ * `timestamp`; comparing the raw values is off by 1000×. Do not compare them
+ * directly.
  */
 
 /** Which part of a drawing a drag grabbed. */

@@ -17,9 +17,9 @@ function okxBaseAsset(instId: string): string | null {
  * 归一到「base + USDT」的 canonical 名，**只用于匹配**。
  *
  * 为什么需要（10/21）：画线存在 `drawing-store` 里，用的是画线那张图的
- * instrument —— 交割单复盘是 OKX 名（`BTC-USDT-SWAP`），选品扫描的池子却是
- * Bitget/Binance 名（`BTCUSDT`）。扫描服务按 instrument 精确匹配，一根线都
- * 匹配不上，于是「距线」永远是 `—`。
+ * instrument —— 交割单复盘是 OKX 名（`BTC-USDT-SWAP`），而行情源/图表可能用
+ * Bitget/Binance 名（`BTCUSDT`）。按 instrument 精确匹配前先靠 canonical 判定
+ * 两串名字是不是同一个币。
  *
  * 规则（大小写不敏感）：
  *   `BTC-USDT-SWAP` → `BTCUSDT`
@@ -46,7 +46,7 @@ export function canonicalInstrument(instrument: string): string {
 /**
  * 展示用的短名：去掉 OKX 的 `-USDT-SWAP` 后缀，其余原样。
  *
- * 选品结果表与复制按钮都用它（用户复制的是 `btc` 而不是 `btc-usdt-swap`）。
+ * 选品热度结果表与复制按钮都用它（用户复制的是 `btc` 而不是 `btc-usdt-swap`）。
  */
 export function shortInstrument(instrument: string): string {
   return instrument.endsWith('-USDT-SWAP') ? instrument.slice(0, -'-USDT-SWAP'.length) : instrument;

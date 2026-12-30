@@ -118,13 +118,10 @@ export class DrawingStore {
   /**
    * All drawings of one timeframe ON ONE BOARD, across every instrument.
    *
-   * The 选品 scan needs this: it measures "how far is the price from the line the
-   * user drew" for a whole pool at once, so it must know which instruments have
-   * lines before it fetches their candles. `timeframe` is part of the filter
-   * because each level is measured with its OWN volatility scale. `board` is
-   * part of it since 10/26: the scan measures ONLY the `scan` board — review
-   * lines must never leak into the 距线 column (they did, and the reading
-   * looked algorithm-made because the line itself was invisible in the drawer).
+   * `timeframe` is part of the filter so a reader can work with one timeframe
+   * at a time. `board` is part of it since 10/26: the scan board holds the lines
+   * drawn in 选品's heat-review drawer, and review lines must never leak into
+   * it (nor the other way around).
    */
   listDrawingsByTimeframe(timeframe: ReviewTimeframe, board: DrawingBoard): ChartDrawing[] {
     const rows = this.db
@@ -169,8 +166,8 @@ export class DrawingStore {
   }
   /**
    * Adds the optional reference columns (10/21) — the price basis a level was
-   * drawn in (`ref_price` / `ref_time`). Old rows keep NULL, which the 距线
-   * path reads as "no reference" and measures unscaled.
+   * drawn in (`ref_price` / `ref_time`). Old rows keep NULL, which a consumer
+   * reads as "no reference" and treats as unscaled.
    *
    * The migration copies the table instead of `alter table ... add column`
    * because `alter table add column` is not supported by every SQLite build
@@ -205,7 +202,7 @@ export class DrawingStore {
    * Adds the `board` column (10/26) and classifies the existing rows.
    *
    * Default is `'review'`: every pre-10/26 line was drawn on a review or
-   * free-replay chart. The one exception is the 选品 level drawer's output —
+   * free-replay chart. The one exception is the former 选品 level drawer's output —
    * the drawer launched 10/21, saves with NO `trade_id`, and (under the
    * Bitget/Binance scan sources) uses NATIVE symbols — so the update below
    * re-homes exactly those rows to `'scan'`. Verified against the real DB on

@@ -629,7 +629,7 @@ textarea {
   pointer-events: auto;
 }
 
-/* 画线浮层停靠在左侧（不遮住选品列表的「距线」列）。
+/* 热度筛图浮层停靠在左侧。
    `chart-float-stack` 自带 `width: min(520px, ...)`，这里要放开——浮层里的
    周期按钮一排 8 个，520px 装不下会折行。 */
 .level-drawer-stack {
@@ -639,10 +639,8 @@ textarea {
   width: min(880px, calc(100% - 36px));
 }
 
-/* 选品页的画线浮层：比「其他币」面板宽一些（要能看日线的形态），
-   顶部是币种 + 周期切换 + 关闭。
-   停靠在左侧而不是右上角——右上角会盖住选品列表的「距线」列，
-   而那正是用户画完线要回来看的地方。
+/* 选品页的热度筛图浮层：比「其他币」面板宽一些（要能看日线的形态），
+   顶部是币种 + 周期切换 + 关闭。停靠在左侧，不遮挡主内容区。
 
    高度由内容决定：`chart-float-stack` 是 `align-items: flex-end` 的列 flex，
    这里改成 stretch 并给图表一个确定的高度，否则 `other-coin-panel` 的
@@ -1798,17 +1796,7 @@ label,
   color: #fff;
 }
 
-.coin-scan-skip-hint {
-  font-size: 12px;
-  color: #8b949e;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin: 4px 0 0;
-}
-
-/* 说明类的一行（口径解释、显示更多）。与 `.coin-scan-skip-hint` 分开：
-   skip-hint 是「本次扫描的异常清单」，说明行是常驻口径，两者的语义不同。 */
+/* 说明类的一行（口径解释、显示更多）。 */
 .coin-scan-note {
   font-size: 12px;
   color: #8b949e;
@@ -1816,10 +1804,8 @@ label,
   white-space: normal;
 }
 
-.coin-scan-metric-help summary {
-  width: max-content;
-  color: #a5b4c4;
-  cursor: pointer;
+.coin-scan-method {
+  color: #c9d1d9;
 }
 
 .coin-scan-metric-help-body {
@@ -1897,122 +1883,6 @@ label,
 
 .coin-scan-table tbody tr:hover {
   background: #1f2937;
-}
-
-.coin-scan-table tbody tr.qualified {
-  background: rgba(74, 222, 128, 0.08);
-}
-
-/* 手动降权(人工判断日线结构不适合做多):沉底 + 灰化,仍可读可操作。 */
-.coin-scan-table tbody tr.demoted,
-.coin-scan-detail-row.demoted {
-  opacity: 0.45;
-}
-
-/* 日线表现:保留原粗筛数值,用完整指标名逐项展示,比价格弱一档。 */
-.coin-scan-coarse {
-  display: grid;
-  gap: 2px;
-  color: #8b949e;
-  font-size: 12px;
-}
-
-/* 「已画」徽标(10/26):币列名称旁,标记这一行有 scan 板手画线 —— 距线列数字的出处。
-   小字号浅色描边胶囊,不抢距线列的视觉优先级。 */
-.coin-scan-drawn {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 5px;
-  border: 1px solid #38bdf8;
-  border-radius: 8px;
-  color: #38bdf8;
-  font-size: 10px;
-  line-height: 1.6;
-  vertical-align: 1px;
-  cursor: default;
-}
-
-/* 距线列:每个周期一行(周期 / 距线% / 状态)。 */
-.coin-scan-level {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  line-height: 1.5;
-  font-variant-numeric: tabular-nums;
-}
-
-.coin-scan-level-tf {
-  color: #8b949e;
-  font-size: 11px;
-  min-width: 22px;
-}
-
-.coin-scan-level-dist {
-  font-weight: 600;
-}
-
-/* 很近 = 该看了;较近 = 还差一点;还远 = 不在范围内。 */
-.coin-scan-level.alert .coin-scan-level-dist {
-  color: #f85149;
-}
-
-.coin-scan-level.watch .coin-scan-level-dist {
-  color: #d29922;
-}
-
-.coin-scan-level.far .coin-scan-level-dist {
-  color: #6e7681;
-}
-
-.coin-scan-level-state {
-  font-size: 11px;
-  color: #8b949e;
-}
-
-.coin-scan-detail-row td {
-  padding: 0 !important;
-  background: #0b1017;
-  text-align: left;
-}
-
-.coin-scan-detail-note {
-  margin: 0;
-  padding: 8px 10px 2px;
-  color: #8b949e;
-  font-size: 12px;
-  white-space: normal;
-}
-
-.coin-scan-detail-table {
-  width: 100%;
-  font-size: 12px;
-  border-collapse: collapse;
-}
-
-.coin-scan-detail-table th,
-.coin-scan-detail-table td {
-  border-bottom: 1px solid #1f2937;
-  padding: 5px 10px;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.coin-scan-detail-table th {
-  color: #8b949e;
-  font-weight: 500;
-}
-
-.coin-scan-detail-table td:first-child {
-  text-align: left;
-  font-weight: 600;
-}
-
-.coin-scan-detail-table tbody tr.qualified {
-  background: rgba(74, 222, 128, 0.08);
-}
-
-.coin-scan-detail-table tbody tr:not(.qualified) {
-  opacity: 0.55;
 }
 
 .coin-scan-copy {

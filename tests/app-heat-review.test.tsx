@@ -129,7 +129,9 @@ function makeFetch({
 
 async function enterScan() {
   fireEvent.click(screen.getByRole('button', { name: '选品' }));
-  await screen.findByLabelText('方法');
+  // 选品 is heat-only now: the old 方法 <select> is a static row, so wait for
+  // the remaining form input instead.
+  await screen.findByLabelText('扫描时间点');
 }
 
 function reviewDrawer(): HTMLElement {
@@ -258,5 +260,40 @@ describe('App heat chart review', () => {
     fireEvent.click(screen.getByRole('button', { name: '扫描' }));
     await waitFor(() => expect(document.querySelector('.heat-review-drawer')).toBeNull());
     expect(scanCalls(fetchMock)).toHaveLength(2);
+  });
+
+  it('keeps an open chart and the displayed result when switching 品种, and scans the chosen scope next', async () => {
+    const snapshot = makeAppHeatSnapshot();
+    const newScannedAt = new Date(SNAPSHOT_ANCHOR + 10 * 60_000).toISOString();
+    const fetchMock = makeFetch({
+      snapshots: { snapshots: { heat: snapshot } },
+      scan: () => jsonResponse(heatPayload(ROWS, { source: 'bitget', scannedAt: newScannedAt })),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { container } = render(<App />);
+
+    await enterScan();
+    fireEvent.click(await screen.findByRole('button', { name: '开始筛图' }));
+    await waitFor(() => expect(chart().dataset.instrument).toBe('ETHUSDT'));
+
+    const scopeSwitch = Array.from(container.querySelectorAll<HTMLElement>('.coin-scan-scope'))
+      .find((item) => item.textContent?.includes('股票'));
+    if (!scopeSwitch) throw new Error('scope switch not found');
+    fireEvent.click(within(scopeSwitch).getByRole('button', { name: '股票' }));
+
+    // 品种 is only a recorded preference this round: no request, no closed chart, no cleared result.
+    expect(reviewDrawer()).toBeTruthy();
+    expect(chart().dataset.instrument).toBe('ETHUSDT');
+    expect(screen.getByRole('button', { name: '开始筛图' })).toBeInTheDocument();
+    expect(scanCalls(fetchMock)).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: '扫描' }));
+    await waitFor(() => expect(scanCalls(fetchMock)).toHaveLength(1));
+    const url = new URL(scanCalls(fetchMock)[0]!, 'http://local');
+    expect(url.searchParams.get('method')).toBe('heat');
+    expect(url.searchParams.get('scope')).toBe('equity');
+    expect(url.searchParams.get('source')).toBe('bitget');
+    // A successful rescan owns the display: the new snapshot closes the old chart.
+    await waitFor(() => expect(document.querySelector('.heat-review-drawer')).toBeNull());
   });
 });

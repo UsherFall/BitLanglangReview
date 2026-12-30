@@ -53,10 +53,9 @@ export type CandleRequest = {
    * ask for 150.
    *
    * Absent/false keeps the single-request behaviour every existing caller relies
-   * on. That default matters: the coin scan asks for `scanWindowFor()` = 100 bars
-   * on 1D while Bitget's 1D endpoint caps at 90 per request, so turning paging on
-   * for every caller would silently hand the detector a 100-bar series and move
-   * `coarseStructure`'s `posRange` — i.e. change the candidate set. Slower-moving
+   * on. That default matters: one request may return fewer bars than asked
+   * (Bitget's 1D endpoint caps at 90 per request), so turning paging on for
+   * every caller would silently hand a detector a shorter series. Slower-moving
    * callers opt in explicitly; see `server/market-data.md`.
    */
   allowPaging?: boolean;
