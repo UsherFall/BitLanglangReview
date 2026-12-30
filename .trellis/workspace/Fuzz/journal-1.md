@@ -612,3 +612,44 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 27: 删除主升浪候选与标线监控两个选品方法
+<!-- trellis-session: v=2 fp=002b13b148fa7203 -->
+
+**Date**: 2026-12-30
+**Task**: 删除主升浪候选与标线监控两个选品方法
+**Branch**: `master`
+
+### Summary
+
+选品只留热度，彻底删除 shrink/watch 的界面、接口、领域、快照、测试与规范；保留「加密/股票」切换但仅记录偏好（筛池优化留到下个任务）。
+
+### Main Changes
+
+- 选品面板删除方法下拉、shrink 参数与 CoinScanResults，只留热度；保留品种/行情源/扫描时间点，help 如实说明品种暂不筛池
+- /api/scan 删除 shrink/watch（400），heat 接受 crypto|equity 并写入快照 scope；CoinScanService 只留 box；删除 coin-scan/level-alert 领域模块与旧快照类型
+- scan_snapshots 迁移为 heat-only（事务重建、只留 heat 行）；读取静默忽略旧 shrink/watch 键；useScanWorkspace 单方法、changeScope 保留结果/筛图、失败恢复 warnings
+- 重写/精简相关测试与 fixtures；新增切品种保持筛图浮层用例；同步 CONTEXT.md 与相关 spec
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `690b015` | feat(scan): 删除主升浪候选与标线监控，选品只留热度 |
+| `7d7cb45` | docs(spec): 同步选品只留热度的契约与术语 |
+
+### Testing
+
+- [OK] tsc --noEmit 0 errors；npm test 114 passed | 1 skipped，1023 passed | 1 skipped；vite build 成功；git diff --check 通过
+- [OK] Playwright 真实页面 3 场景通过（旧方法消失、品种切换不关图不请求、equity 快照水合与扫描、旧快照静默忽略）；真实 dev server shrink/watch 400、snapshots 仅 heat
+- [OK] 独立 verifier PASS（无必修缺陷；文档修正与 AC3 用例已补）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 下个任务：热度按「加密/股票」真正筛池并更新文案/测试
+- 无关 alt-review 未提交工作保持未跟踪，未纳入本次提交

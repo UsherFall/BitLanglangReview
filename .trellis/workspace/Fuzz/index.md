@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 26
-- **Last Active**: 2026-12-29
+- **Total Sessions**: 27
+- **Last Active**: 2026-12-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~614 | Active |
+| `journal-1.md` | ~655 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 27 | 2026-12-30 | 删除主升浪候选与标线监控两个选品方法 | `690b015`, `7d7cb45` | `master` |
 | 26 | 2026-12-29 | 交易复盘支持只看开仓点前 K 线 | `b9db427` | `master` |
 | 25 | 2026-12-13 | 停止视觉入场学习规划并归档 | - | `feat/visual-agent-efficiency-tuning` |
 | 24 | 2026-12-13 | 视觉行情 Agent 并发与中文输出优化 | `ce0247d`, `75c6258` | `feat/visual-agent-efficiency-tuning` |
