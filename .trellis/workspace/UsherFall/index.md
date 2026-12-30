@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 37
-- **Last Active**: 2026-12-29
+- **Total Sessions**: 38
+- **Last Active**: 2026-12-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1547 | Active |
+| `journal-1.md` | ~1585 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 38 | 2026-12-30 | 点击开平仓标记跳转到对应交易单 | `96137d1` | `master` |
 | 37 | 2026-12-29 | 优化热度选币连续筛图流程 | `3f7d35e` | `master` |
 | 36 | 2026-11-23 | 通俗化主升浪候选指标表达 | `c5976a9`, `123e9d3` | `master` |
 | 35 | 2026-11-05 | Free Replay Dataset 收拢双数据集协议 | `665ad0d`, `f50667b` | `feat/free-replay-dataset` |

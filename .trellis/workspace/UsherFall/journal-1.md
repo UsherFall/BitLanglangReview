@@ -1545,3 +1545,41 @@ R1 三浮层右上堆叠(.chart-float-stack);R2 OtherCoinChart 开单K线淡色�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 38: 点击开平仓标记跳转到对应交易单
+<!-- trellis-session: v=2 fp=ea7b18772f74b631 -->
+
+**Date**: 2026-12-30
+**Task**: 点击开平仓标记跳转到对应交易单
+**Branch**: `master`
+
+### Summary
+
+交易复盘「显示全部开平仓」支持点击开/平/加仓标记选中对应交易单；沿用侧栏高亮滚动与图表开仓锚定，保持标记模式；目标被当前筛选隐藏时只显示 3 秒提示，不改筛选/列表/队列。4 个 DeepSeek 子代理并行完成实现、测试、独立检查与规范同步；真实浏览器验收通过。
+
+### Main Changes
+
+- App/TradeChart：chart.subscribeClick + findPointAt 最近点命中，5px 拖动阈值防误触；目标存在时 setSelectedId，否则仅显示 .trade-jump-notice（3 秒、重复点击重计时、不改筛选/不插列表/不重拉队列）。
+- onSelectTradeRef 渲染期同步避免筛选刚变化时旧 data.trades 闭包误判；全量标记依赖改为 instrument + reviewSourceKeyOf(trade)，同来源同交易对切单不重拉。
+- 新增 App 级标记跳转测试与 primitive 堆叠最近点测试；同步 frontend component-guidelines 的点击/提示契约；未改动 Free Replay。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `96137d1` | feat(review): 点击开平仓标记跳转到对应交易单 |
+
+### Testing
+
+- [OK] 新增及关联 7 个测试文件 57 passed（含新增 17 个）；npx tsc --noEmit、git diff --check 通过。
+- [OK] 真实浏览器验证浪浪 ORDI 日线跳转、堆叠点、拖动/空白防误触、筛选隐藏提示、侧栏收起及个人 Bitget ZEC 跳转。
+- [OK] 全量 npm test：1151 passed / 1 failed / 1 skipped；唯一失败为既有 tests/bcoin-sync.test.ts 的 Windows 仓库路径断言，与本次无关。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 任务 12-30-marker-jump-to-trade 已归档并提交；推送到 origin/master。
