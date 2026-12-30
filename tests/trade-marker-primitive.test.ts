@@ -169,4 +169,33 @@ describe('TradeMarkerPrimitive', () => {
     const after = primitive.drawnPoints()[0];
     expect(primitive.findPointAt(after.x, after.y)).toBe(point);
   });
+
+  it('hit-tests the nearest dot when several trades stack on the same candle and side', () => {
+    const primitive = attachWith(() => 0);
+    const candle = makeCandle();
+    const first: MarkerPoint = { ...makePoint(), tradeId: 'bg-1', key: 'bg-1#open' };
+    const second: MarkerPoint = { ...makePoint(), tradeId: 'bg-2', key: 'bg-2#open', timeMs: CHART_TIME * 1000 + 1 };
+    const third: MarkerPoint = { ...makePoint(), tradeId: 'bg-3', key: 'bg-3#open', timeMs: CHART_TIME * 1000 + 2 };
+
+    primitive.setPoints([first, second, third], [candle]);
+    const drawn = primitive.drawnPoints();
+    expect(drawn).toHaveLength(3);
+    // Three long entries on one candle fan out below it by their point order.
+    expect(drawn[1].x).toBe(drawn[0].x);
+    expect(drawn[2].x).toBe(drawn[0].x);
+    expect(drawn[1].y).toBeGreaterThan(drawn[0].y);
+    expect(drawn[2].y).toBeGreaterThan(drawn[1].y);
+
+    // Clicking each dot picks its own trade even when neighbours are inside the
+    // 16px hit radius (the dot spacing is 14px): the nearest one must win.
+    expect(primitive.findPointAt(drawn[0].x, drawn[0].y)).toBe(first);
+    expect(primitive.findPointAt(drawn[1].x, drawn[1].y)).toBe(second);
+    expect(primitive.findPointAt(drawn[2].x, drawn[2].y)).toBe(third);
+
+    // 8px above the third dot is 6px from the middle dot and 8px from the third
+    // — both in range, so the closer middle dot wins.
+    expect(primitive.findPointAt(drawn[2].x, drawn[2].y - 8)).toBe(second);
+    // 8px below the third dot is outside the middle dot's radius, so it stays on the third.
+    expect(primitive.findPointAt(drawn[2].x, drawn[2].y + 8)).toBe(third);
+  });
 });

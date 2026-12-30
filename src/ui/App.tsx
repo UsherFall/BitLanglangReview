@@ -125,6 +125,21 @@ type ReviewMode = 'trade' | 'freeReplay' | 'scan';
  */
 const TRADE_REVIEW_ENDPOINT = '/api/trades';
 
+/** 点击开平仓标记时允许的按下→松开位移（CSS px）；超过即按拖动图表处理，不选单。 */
+const MARKER_CLICK_SLOP_PX = 5;
+/** 点到被当前筛选隐藏的单子时，提示停留时长（ms）；重复点击会重新计时。 */
+const MARKER_JUMP_NOTICE_MS = 3000;
+/** 点到被当前筛选隐藏的单子时的提示文案（不自动改筛选，见 PRD 规则 C）。 */
+const MARKER_JUMP_HIDDEN_MESSAGE = '该单被当前筛选条件隐藏，调整筛选后可查看';
+
+/** 最近一次在图表上按下主键的位置，用来区分「点标记」与「拖动图表」。 */
+type MarkerPress = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+};
+
 /** The trade-review mode is the single merged workspace (交易复盘). */
 function isTradeReviewMode(mode: ReviewMode): boolean {
   return mode === 'trade';
@@ -213,6 +228,9 @@ export function App() {
   const [filters, setFilters] = useState<ReviewQueueOptions>({ sortField: 'entryTime', sortDirection: 'asc' });
   const [data, setData] = useState<TradeResponse>({ trades: [], instruments: [], tags: [], tagCounts: {} });
   const [selectedId, setSelectedId] = useState<string>('');
+  // 图上标记指向的单子被当前筛选隐藏时只弹临时提示；成功跳转/切单/改筛选/离开复盘都会清掉。
+  const [markerJumpNotice, setMarkerJumpNotice] = useState<{ message: string; id: number } | null>(null);
+  const markerJumpNoticeSeqRef = useRef(0);
   const selectedTradeRowRef = useRef<HTMLDivElement | null>(null);
   const sidebarDragRef = useRef<SidebarDrag | null>(null);
   const [otherCoinOpen, setOtherCoinOpen] = useState(false);
@@ -482,6 +500,33 @@ export function App() {
   function requestTradeRefresh() {
     setTradeRefreshToken((token) => token + 1);
   }
+
+  /**
+   * 图上开平仓标记的点击落点：目标在当前侧栏队列里就沿用点击侧栏行的选中路径
+   * （行高亮/滚入视口、详情与图表随之切换）；不在队列里说明被当前筛选隐藏，
+   * 只显示临时提示，不改筛选/列表/选中，也不单独按 id 拉单（PRD 规则 C）。
+   */
+  function handleMarkerTradeSelect(tradeId: string) {
+    if (data.trades.some((trade) => trade.id === tradeId)) {
+      setMarkerJumpNotice(null);
+      setSelectedId(tradeId);
+      return;
+    }
+    markerJumpNoticeSeqRef.current += 1;
+    setMarkerJumpNotice({ message: MARKER_JUMP_HIDDEN_MESSAGE, id: markerJumpNoticeSeqRef.current });
+  }
+
+  // 隐藏单提示约 3 秒后自动消失；重复点击会换一个新对象，清理旧计时并重新计时。
+  useEffect(() => {
+    if (!markerJumpNotice) return;
+    const timer = window.setTimeout(() => setMarkerJumpNotice(null), MARKER_JUMP_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [markerJumpNotice]);
+
+  // 切单、改筛选或离开交易复盘后，旧的隐藏单提示不再保留。
+  useEffect(() => {
+    setMarkerJumpNotice((current) => (current === null ? current : null));
+  }, [selectedId, filters, reviewMode]);
 
   /**
    * Patches the saved review in place AND replaces the module-scoped tag list
@@ -1141,7 +1186,14 @@ export function App() {
                 <button type="button" className={leaderCoinOpen ? 'selected' : ''} onClick={() => setLeaderCoinOpen((current) => !current)}>龙头</button>
               </div>
             </header>
-            <TradeChart trade={selectedTrade} timeframe={timeframe} candleSource={activeCandleSource} tradesEndpoint={TRADE_REVIEW_ENDPOINT} />
+            <TradeChart
+              trade={selectedTrade}
+              timeframe={timeframe}
+              candleSource={activeCandleSource}
+              tradesEndpoint={TRADE_REVIEW_ENDPOINT}
+              onSelectTrade={handleMarkerTradeSelect}
+              jumpNotice={markerJumpNotice?.message ?? null}
+            />
             {(otherCoinOpen || leaderCoinOpen) && (
               <div className="chart-float-stack">
                 {otherCoinOpen && <OtherCoinChart entryTime={selectedTrade.entryTime} timeframe={timeframe} candleSource={activeCandleSource} onClose={() => setOtherCoinOpen(false)} />}
@@ -2126,7 +2178,16 @@ function FreeReplayChart({ replay, timeframe, paperPoints, focusPoints, futureRe
   );
 }
 
-function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade: ReviewedTrade; timeframe: ReviewTimeframe; candleSource: ChartCandleSource; tradesEndpoint: string }) {
+function TradeChart({ trade, timeframe, candleSource, tradesEndpoint, onSelectTrade, jumpNotice }: {
+  trade: ReviewedTrade;
+  timeframe: ReviewTimeframe;
+  candleSource: ChartCandleSource;
+  tradesEndpoint: string;
+  /** 标记点击命中的交易 id；是否真的跳转由 App 判断（可能被当前筛选隐藏）。 */
+  onSelectTrade: (tradeId: string) => void;
+  /** 被筛选隐藏时的临时提示文案；null = 不显示。 */
+  jumpNotice?: string | null;
+}) {
   const chartRef = useRef<HTMLDivElement>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const markerPrimitiveRef = useRef<TradeMarkerPrimitive | null>(null);
@@ -2154,6 +2215,13 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
   const [allTrades, setAllTrades] = useState<ReviewedTrade[]>([]);
   const showAllMarkersRef = useRef(false);
   const allTradesRef = useRef<ReviewedTrade[]>([]);
+  // 拖动防误触：只记录主键按下的起点/位移，不拦截图表手势（见下方 pointer 处理）。
+  const markerPressRef = useRef<MarkerPress | null>(null);
+  // chart 的 click 订阅建在 mount-only effect 里，回调必须经 ref 读最新值。
+  // 与 cursorTimeRef 同款每渲染同步：若改用 passive effect，effect 晚于绘制，
+  // 筛选刚变化时点击会读到上一次的 data.trades，把已筛掉的单误判为可跳转。
+  const onSelectTradeRef = useRef(onSelectTrade);
+  onSelectTradeRef.current = onSelectTrade;
   // 交易复盘「只看开仓点前」：图表本地 ephemeral 态。以 trade.id 归属，切到
   // 另一笔单时派生即 false（effect 再把旧归属清掉），不会在换单首帧误隐藏。
   const [cutoffState, setCutoffState] = useState<{ tradeId: string; enabled: boolean }>({ tradeId: trade.id, enabled: false });
@@ -2230,13 +2298,17 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     markerPrimitiveRef.current?.setShowText(showPointPrices);
   }, [showPointPrices]);
 
+  // 全部开平仓的取数身份 = 当前单的交易对 + 来源（reviewSourceKeyOf 覆盖 bc- 账户的 sourceNote）。
+  // 依赖只认这两个值：同来源同交易对切单不再重拉同一批标记，交易对或来源变化才重新取数。
+  const tradeSourceKey = reviewSourceKeyOf(trade);
+
   useEffect(() => {
     if (!showAllMarkers) return;
     let cancelled = false;
     // 全部开平仓只拉「当前这笔所属来源」的同交易对单子：不同来源可能同名但不同所
     // （浪浪与个人都是 BTC-USDT-SWAP，前者 OKX、后者 Bitget；高手还有原生名），
     // 混着拉会把另一所的价格点标到当前图上。source 让后端只返回同一来源。
-    const params = new URLSearchParams({ instrument: trade.instrument, source: reviewSourceKeyOf(trade) });
+    const params = new URLSearchParams({ instrument: trade.instrument, source: tradeSourceKey });
     fetch(`${tradesEndpoint}?${params}`)
       .then((response) => response.json())
       .then(({ trades: next }: { trades: ReviewedTrade[] }) => {
@@ -2248,7 +2320,7 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     return () => {
       cancelled = true;
     };
-  }, [showAllMarkers, trade.instrument, trade.id, trade.sourceNote, tradesEndpoint]);
+  }, [showAllMarkers, trade.instrument, tradeSourceKey, tradesEndpoint]);
 
   useEffect(() => {
     const container = chartRef.current;
@@ -2296,9 +2368,22 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
       }
       tooltip.show(tooltipDataFor(hit, tradeRef.current), { x: param.point.x, y: param.point.y });
     };
+    // 开平仓标记点击：用 chart 的 click 回调拿与 hover 同源的 `param.point`，再按
+    // 最近点命中（同 K 线堆叠时自然命中离点击最近的那个标记）。订阅只建一次，
+    // 所以开关与回调都从 ref 读最新值；仅在「显示全部开平仓」开启时生效。
+    const handleChartClick = (param: MouseEventParams) => {
+      const press = markerPressRef.current;
+      markerPressRef.current = null;
+      if (!press || press.moved || !param.point || !showAllMarkersRef.current) return;
+      const hit = markerPrimitive.findPointAt(param.point.x, param.point.y);
+      if (hit) onSelectTradeRef.current(hit.tradeId);
+    };
     chart.timeScale().subscribeVisibleTimeRangeChange(refreshOverlay);
     chart.subscribeCrosshairMove(updateActiveCandle);
+    // 测试里的轻量 chart mock 没有 click 订阅：可选调用保持兼容。
+    chart.subscribeClick?.(handleChartClick);
     return () => {
+      chart.unsubscribeClick?.(handleChartClick);
       chart.unsubscribeCrosshairMove(updateActiveCandle);
       tooltip.destroy();
       markerTooltipRef.current = null;
@@ -2602,13 +2687,45 @@ function TradeChart({ trade, timeframe, candleSource, tradesEndpoint }: { trade:
     setPriceScaleMode((current) => current === PriceScaleMode.Logarithmic ? PriceScaleMode.Normal : PriceScaleMode.Logarithmic);
   }
 
+  /**
+   * 拖动防误触（只读）：记录主键按下起点与是否移动超过阈值；不调用
+   * preventDefault / stopPropagation / setPointerCapture，图表拖动、缩放和
+   * 画线的手势保持原样。是否算点击由 mount-only 的 chart click 回调判断。
+   */
+  function handleChartPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) {
+      markerPressRef.current = null;
+      return;
+    }
+    markerPressRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+  }
+
+  function handleChartPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const press = markerPressRef.current;
+    if (!press || press.moved || press.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > MARKER_CLICK_SLOP_PX) press.moved = true;
+  }
+
+  function handleChartPointerCancel(event: React.PointerEvent<HTMLDivElement>) {
+    const press = markerPressRef.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    markerPressRef.current = null;
+  }
+
   return (
     <div className="chart-wrap" onPointerMove={(event) => { pointerRef.current = { inside: true, x: event.clientX, y: event.clientY }; }} onPointerLeave={() => { pointerRef.current.inside = false; setActiveCandle(null); }}>
       {drawings.toolbar}
       <CandlestickReadout candle={activeCandle} timeframe={timeframe} />
-      <div ref={chartRef} className="chart" />
+      <div
+        ref={chartRef}
+        className="chart"
+        onPointerDown={handleChartPointerDown}
+        onPointerMove={handleChartPointerMove}
+        onPointerCancel={handleChartPointerCancel}
+      />
       {drawings.overlay}
       {status && <div className="chart-status">{status}</div>}
+      {jumpNotice && <div className="trade-jump-notice" role="status">{jumpNotice}</div>}
     </div>
   );
 }

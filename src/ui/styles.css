@@ -3178,6 +3178,32 @@ label,
   color: #fb7185;
 }
 
+/* 12/30 点到被当前筛选隐藏的开平仓标记时的临时提示：绝对定位在 .chart-wrap 内底部
+   居中，不占 .workspace 的 grid 行；pointer-events: none 不挡图表拖动/缩放。
+   层级高于图表（0）、低于画线层（3）与顶部工具栏（4）。 */
+.trade-jump-notice {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 7px 12px;
+  border: 1px solid #2a3746;
+  border-radius: 8px;
+  background: rgba(13, 18, 26, 0.94);
+  color: #dbe6f2;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
 /* 11/04 模拟单库 / 回合批注 ------------------------------------------------ */
 
 /* 回放内单子行：行主体仍是 button（点击跳到开仓点），批注条在同一 wrap 里

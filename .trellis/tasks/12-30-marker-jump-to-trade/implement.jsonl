@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Transaction review UI layer index and verification entry"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "TradeChart marker pipeline, chart interaction and UI markup conventions"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "Chart mount-only subscriptions, refs and event-handler contracts"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "App selected trade and filter state boundaries"}

@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Transaction review UI layer index and verification entry"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required UI checks and jsdom limitations"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "TradeChart marker pipeline and UI conventions"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "App selected trade and filter state boundaries"}
