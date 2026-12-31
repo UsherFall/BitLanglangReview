@@ -16,6 +16,13 @@ export default defineConfig(({ mode }) => {
   if (process.env.MARKET_DATA_SOURCE === undefined && env.MARKET_DATA_SOURCE !== undefined) {
     process.env.MARKET_DATA_SOURCE = env.MARKET_DATA_SOURCE;
   }
+  // Outbound market-data proxy. undici does not read the OS/system proxy, so
+  // without an explicit env var (or a working TUN) the server goes direct and
+  // exchanges reset the connection ("Bitget request failed: fetch failed").
+  // Copy it from `.env` like MARKET_DATA_SOURCE; a shell value still wins.
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const) {
+    if (process.env[key] === undefined && env[key] !== undefined) process.env[key] = env[key];
+  }
   return {
     plugins: [tradingReviewApiPlugin(), react()],
     build: {

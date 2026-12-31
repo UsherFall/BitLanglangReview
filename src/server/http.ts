@@ -26,6 +26,9 @@ export type FetchImpl = (url: string, init?: FetchInit) => Promise<FetchResponse
  * If an explicit proxy is needed, set `HTTPS_PROXY` / `https_proxy` /
  * `HTTP_PROXY` / `http_proxy`; set one of them to an empty string to force a
  * direct connection.
+ *
+ * Resolved lazily (not at module load) so a proxy that Vite copies out of
+ * `.env` while loading the config still takes effect for server requests.
  */
 export function resolveProxyUrl(
   env: Record<string, string | undefined> = process.env,
@@ -38,8 +41,18 @@ export function resolveProxyUrl(
   return fromEnv === '' ? undefined : fromEnv;
 }
 
-const proxyUrl = resolveProxyUrl();
-const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
+/** Cached lazily-built ProxyAgent; rebuilt only when the configured URL changes. */
+let cachedProxy: { url: string; dispatcher: ProxyAgent } | undefined;
+
+function currentProxy(): { url: string; dispatcher: ProxyAgent } | undefined {
+  const url = resolveProxyUrl();
+  if (!url) {
+    cachedProxy = undefined;
+    return undefined;
+  }
+  if (cachedProxy?.url !== url) cachedProxy = { url, dispatcher: new ProxyAgent(url) };
+  return cachedProxy;
+}
 
 /** Per-attempt timeout (unchanged contract from the previous single-attempt fetch). */
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -459,16 +472,19 @@ async function labeledFetch(
 }
 
 async function fetchViaProxy(url: string, init?: FetchInit): Promise<FetchResponse> {
+  const proxy = currentProxy();
   try {
-    return await fetchWithDispatcher(url, { ...(init ?? {}), ...(dispatcher ? { dispatcher } : {}) });
+    return await fetchWithDispatcher(url, { ...(init ?? {}), ...(proxy ? { dispatcher: proxy.dispatcher } : {}) });
   } catch (error) {
-    // A network-level failure through a configured proxy hides the real cause
-    // behind undici's generic "fetch failed"; surface the proxy so the user can
-    // tell a blocked host from a dead/misconfigured proxy. Abort (timeout) is
-    // not a "fetch failed" TypeError and passes through untouched.
-    if (dispatcher && error instanceof TypeError && error.message.startsWith('fetch failed')) {
+    // A network-level failure hides the real cause behind undici's generic
+    // "fetch failed"; surface the cause (e.g. read ECONNRESET) and, when one is
+    // configured, the proxy URL so a blocked host can be told apart from a
+    // dead/misconfigured proxy. Abort (timeout) is not a "fetch failed"
+    // TypeError and passes through untouched.
+    if (error instanceof TypeError && error.message.startsWith('fetch failed')) {
       const cause = error.cause instanceof Error ? error.cause.message : '';
-      throw new Error(`fetch failed via proxy ${proxyUrl}${cause ? `: ${cause}` : ''}`);
+      const via = proxy ? ` via proxy ${proxy.url}` : '';
+      throw new Error(`fetch failed${via}${cause ? `: ${cause}` : ''}`);
     }
     throw error;
   }
